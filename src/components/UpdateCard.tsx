@@ -21,9 +21,9 @@ export function UpdateCard() {
         <motion.div
           className="update-card"
           role="status"
-          initial={{ opacity: 0, y: 24, scale: 0.94, filter: 'blur(8px)' }}
+          initial={{ opacity: 0, y: -24, scale: 0.94, filter: 'blur(8px)' }}
           animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-          exit={{ opacity: 0, y: 16, scale: 0.96, filter: 'blur(6px)' }}
+          exit={{ opacity: 0, y: -16, scale: 0.96, filter: 'blur(6px)' }}
           transition={{ type: 'spring', stiffness: 360, damping: 28 }}
         >
           <Orb size={30} state={busy ? 'thinking' : 'idle'} />
