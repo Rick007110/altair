@@ -1,0 +1,113 @@
+import { useEffect, useState } from 'react'
+import { EFFORTS, type Chat, type Msg, type Settings, type ToolSettings } from './types'
+import { qualify, splitModelId } from './providers'
+
+const CHATS_KEY = 'harness.chats'
+const SETTINGS_KEY = 'harness.settings'
+
+export const defaultSettings: Settings = {
+  model: '',
+  temperature: 0.7,
+  effort: 'medium',
+  systemPrompt: '',
+  effects: true,
+  tools: { enabled: true, off: [] },
+  visuals: true,
+}
+
+/** Saved tool settings, or the default when they're missing or malformed (settings from before tools). */
+function readTools(v: unknown): ToolSettings {
+  const t = v as Partial<ToolSettings> | null
+  if (!t || typeof t !== 'object') return { ...defaultSettings.tools }
+  return {
+    enabled: typeof t.enabled === 'boolean' ? t.enabled : true,
+    off: Array.isArray(t.off) ? t.off.filter((x): x is string => typeof x === 'string') : [],
+  }
+}
+
+/** A tool still "running" in storage never finished (the page closed mid-reply). */
+const NOT_RUN = 'Not run: the reply was stopped.'
+function settle(m: Msg): Msg {
+  if (!m.rounds?.some((r) => r.tools.some((t) => t.status === 'running'))) return m
+  return {
+    ...m,
+    rounds: m.rounds.map((r) => ({
+      ...r,
+      tools: r.tools.map(({ streaming: _, ...t }) => (t.status === 'running' ? { ...t, status: 'cancelled' as const, result: t.result ?? NOT_RUN } : t)),
+    })),
+  }
+}
+
+export function loadChats(): Chat[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CHATS_KEY) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((c) => c && Array.isArray(c.messages))
+      .map((c: Chat) => ({ ...c, messages: c.messages.map((m) => settle(m.model ? { ...m, model: qualify(m.model) } : m)) }))
+  } catch {
+    return []
+  }
+}
+
+/** Returns false when the browser refuses to store (quota full or blocked). */
+export function saveChats(chats: Chat[]): boolean {
+  try {
+    localStorage.setItem(CHATS_KEY, JSON.stringify(chats))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function useSettings() {
+  const [settings, setSettings] = useState<Settings>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
+      const merged: Settings = { ...defaultSettings, ...(parsed && typeof parsed === 'object' ? parsed : {}) }
+      // Settings saved before effort existed (or with a value we no longer know) get the default.
+      const effort = EFFORTS.includes(merged.effort) ? merged.effort : defaultSettings.effort
+      // Settings saved before visuals existed get them on.
+      const visuals = typeof merged.visuals === 'boolean' ? merged.visuals : defaultSettings.visuals
+      return { ...merged, effort, visuals, model: qualify(merged.model), tools: readTools(merged.tools) }
+    } catch {
+      return defaultSettings
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+    } catch {
+      /* storage blocked: settings just won't persist */
+    }
+  }, [settings])
+  return [settings, setSettings] as const
+}
+
+/** Preferred defaults, first one available wins. */
+export const PREFERRED_MODELS = [
+  'groq:openai/gpt-oss-120b',
+  'groq:llama-3.3-70b-versatile',
+  'groq:moonshotai/kimi-k2-instruct',
+  'groq:openai/gpt-oss-20b',
+  'groq:llama-3.1-8b-instant',
+  // Only reached when there's no Groq key.
+  'anthropic:claude-opus-5-5',
+  'openai:gpt-5-mini',
+  'openai:gpt-4.1-mini',
+  'openai:gpt-4o-mini',
+  'xai:grok-4',
+  'xai:grok-3-mini',
+  'deepseek:deepseek-chat',
+]
+
+/** `groq:openai/gpt-oss-120b` → `gpt-oss-120b`, `anthropic:claude-opus-5-5` → `Claude Opus 5.5` */
+export function prettyModel(id: string) {
+  const { provider, model } = splitModelId(id)
+  if (provider === 'anthropic') {
+    // claude-<family>-<major>[-<minor>][-<yyyymmdd>]
+    const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model)
+    if (m) return `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+  }
+  return model.split('/').pop() ?? model
+}

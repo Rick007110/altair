@@ -1,0 +1,39 @@
+/* Widgets: a sandboxed iframe that sizes itself to its content. */
+.widget {
+  position: relative;
+  overflow: hidden;
+  background: #080b15;
+}
+.widget--big {
+  height: 100%;
+}
+
+.widget__frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #080b15;
+  color-scheme: dark;
+}
+
+/* The moment before the first height report: a soft shimmer instead of an empty box. */
+.widget__wait {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.05) 50%, transparent 70%) 0 0 / 220% 100%;
+  animation: widget-shimmer 1.4s linear infinite;
+}
+@keyframes widget-shimmer {
+  to { background-position: -220% 0; }
+}
+
+.no-fx .widget__wait {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .widget__wait {
+    animation: none;
+  }
+}

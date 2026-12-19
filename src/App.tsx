@@ -1,0 +1,835 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AnimatePresence, MotionConfig, motion } from 'motion/react'
+import { ArrowDown, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
+import { WindowControls } from './components/WindowControls'
+import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage } from './lib/api'
+import { PREFERRED_MODELS, loadChats, prettyModel, saveChats, useSettings } from './lib/storage'
+import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
+import { activeTools, runTool } from './lib/tools'
+import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
+import { NEW_TITLE, uid, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
+import { Background } from './components/Background'
+import { Sidebar } from './components/Sidebar'
+import { ModelPicker } from './components/ModelPicker'
+import { SettingsPanel } from './components/SettingsPanel'
+import { EmptyState } from './components/EmptyState'
+import { Message } from './components/Message'
+import { VISUALS_HINT } from './lib/visualsHint'
+import { findSkill, getSkills, skillTurnMessage, skillsSystemMessage } from './lib/skills'
+import { SkillsPanel } from './components/skills/SkillsPanel'
+import { UpdateCard } from './components/UpdateCard'
+import { Composer, type ComposerHandle } from './components/Composer'
+import { SetupScreen } from './components/SetupScreen'
+import { Orb } from './components/Orb'
+
+type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
+type Toast = { id: string; text: string }
+
+const isNarrow = () => window.matchMedia('(max-width: 860px)').matches
+
+/** At most this many rounds of tool use per reply (contract §1). */
+const MAX_ROUNDS = 10
+const NOT_RUN = 'Not run: the reply was stopped.'
+
+/** A tool's outcome as the history message the model reads. */
+const toolResult = (t: ToolRun): ApiMessage => ({
+  role: 'tool',
+  tool_call_id: t.id,
+  name: t.name,
+  content: t.result ?? NOT_RUN,
+  ...(t.status === 'done' ? {} : { is_error: true }),
+})
+
+/** A saved round: the assistant's tool calls, then one result per call. */
+function roundToApi(r: Round): ApiMessage[] {
+  const content = splitThink(r.content).answer
+  if (!r.tools.length) return content.trim() ? [{ role: 'assistant', content }] : []
+  return [
+    { role: 'assistant', content, tool_calls: r.tools.map((t) => ({ id: t.id, name: t.name, arguments: t.args })) },
+    ...r.tools.map(toolResult),
+  ]
+}
+
+export default function App() {
+  const [status, setStatus] = useState<Status>('loading')
+  const statusRef = useRef(status)
+  statusRef.current = status
+  const [models, setModels] = useState<ModelInfo[]>([])
+  const [chats, setChats] = useState<Chat[]>(loadChats)
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [settings, setSettings] = useSettings()
+  const [streaming, setStreaming] = useState<{ chatId: string; msgId: string } | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow())
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [skillsOpen, setSkillsOpen] = useState(false)
+  const [atBottom, setAtBottom] = useState(true)
+  const [toasts, setToasts] = useState<Toast[]>([])
+
+  const chatsRef = useRef(chats)
+  chatsRef.current = chats
+  const abortRef = useRef<AbortController | null>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  const composer = useRef<ComposerHandle>(null)
+  /** Whatever opened Settings (the sidebar button or the top bar one), to hand focus back. */
+  const settingsOpener = useRef<HTMLElement | null>(null)
+  const [listening, setListening] = useState(false)
+
+  // Closing settings hands focus back to the button that opened it.
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false)
+    settingsOpener.current?.focus()
+  }, [])
+  const openSettings = useCallback(() => {
+    settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setSettingsOpen(true)
+  }, [])
+
+  const activeChat = chats.find((c) => c.id === activeId) ?? null
+
+  const toast = useCallback((text: string) => {
+    const id = uid()
+    setToasts((t) => [...t.slice(-2), { id, text }])
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 5000)
+  }, [])
+
+  /* ---------- providers + models ---------- */
+  const [providers, setProviders] = useState<ProviderState[]>([])
+  const [problems, setProblems] = useState<ProviderProblem[]>([])
+  // Bumped after a change in Settings → Providers (or the setup screen) to reload.
+  const [providersEpoch, setProvidersEpoch] = useState(0)
+  const reloadProviders = useCallback(() => setProvidersEpoch((n) => n + 1), [])
+
+  useEffect(() => {
+    let stopped = false
+    let warned = false
+    let timer = 0
+    const again = (ms: number) => {
+      if (!stopped) timer = window.setTimeout(check, ms)
+    }
+    const check = async () => {
+      try {
+        const [list, res] = await Promise.all([getProviders().catch(() => null), getModels()])
+        if (stopped) return
+        if (list) setProviders(list)
+        setModels(res.models)
+        setProblems(res.problems)
+        if (res.models.length) return setStatus('ok')
+
+        // Nothing to chat with yet. A local server or a .env key may still appear, so keep looking.
+        const anyKey = list ? list.some((p) => p.hasKey) : false
+        if (!anyKey && !res.problems.length) {
+          setStatus('nokey')
+          return again(4000)
+        }
+        if (res.problems.length && res.problems.every((p) => p.status === 401 || p.status === 403)) {
+          setStatus('badkey')
+          return again(5000)
+        }
+        setStatus('ok')
+        if (!warned) {
+          const first = res.problems[0]
+          toast(first ? `${providerMeta(first.provider).name}: ${first.message} (retrying)` : 'No models found yet. Retrying…')
+        }
+        warned = true
+        again(5000)
+      } catch (e) {
+        if (stopped) return
+        // The backend itself isn't answering (dev proxy restarting, for one).
+        if (statusRef.current !== 'loading' && !warned) toast(`Failed to load models, retrying: ${(e as Error).message}`)
+        warned = true
+        again(3000)
+      }
+    }
+    check()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [toast, providersEpoch])
+
+  // Desktop: tell Rust the first real screen is up, so the splash can hand over.
+  const announced = useRef(false)
+  useEffect(() => {
+    if (status === 'loading' || announced.current) return
+    announced.current = true
+    requestAnimationFrame(() => requestAnimationFrame(() => void appReady()))
+  }, [status])
+
+  // Speech to text runs on Groq Whisper, so it needs a Groq key.
+  const groqReady = providers.length ? providers.some((p) => p.id === 'groq' && p.hasKey) : models.some((m) => m.provider === 'groq')
+
+  // Pick a sensible default model once the list arrives.
+  useEffect(() => {
+    if (!models.length || models.some((m) => m.id === settings.model)) return
+    const preferred = PREFERRED_MODELS.find((id) => models.some((m) => m.id === id)) ?? models[0].id
+    setSettings((s) => ({ ...s, model: preferred }))
+  }, [models, settings.model, setSettings])
+
+  /* ---------- persistence ---------- */
+  const storageWarned = useRef(false)
+  const persist = useCallback(
+    (list: Chat[]) => {
+      if (saveChats(list) || storageWarned.current) return
+      storageWarned.current = true
+      toast("Your browser won't let us save chats (storage full or blocked).")
+    },
+    [toast],
+  )
+
+  // Idle: save right after each change. Streaming: save once a second.
+  useEffect(() => {
+    if (streaming) return
+    const t = window.setTimeout(() => persist(chats), 50)
+    return () => window.clearTimeout(t)
+  }, [chats, streaming, persist])
+
+  useEffect(() => {
+    if (!streaming) return
+    const id = window.setInterval(() => persist(chatsRef.current), 1000)
+    return () => window.clearInterval(id)
+  }, [streaming, persist])
+
+  /* ---------- scrolling ---------- */
+  const lastTop = useRef(0)
+  const onScroll = () => {
+    const el = scroller.current
+    if (!el) return
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+    // Any upward scroll by the user unpins; reaching the bottom pins again.
+    if (el.scrollTop < lastTop.current - 2) pinned.current = false
+    else if (near) pinned.current = true
+    lastTop.current = el.scrollTop
+    setAtBottom(near)
+  }
+
+  // Keeps the view glued to the bottom whenever the thread grows (streaming,
+  // expanding blocks, or a freshly mounted chat after the switch animation).
+  const resizeObs = useRef<ResizeObserver | null>(null)
+  const threadRef = useCallback((node: HTMLDivElement | null) => {
+    resizeObs.current?.disconnect()
+    if (!node) return
+    resizeObs.current = new ResizeObserver(() => {
+      const el = scroller.current
+      if (el && pinned.current) {
+        el.scrollTop = el.scrollHeight
+        lastTop.current = el.scrollTop
+      }
+    })
+    resizeObs.current.observe(node)
+  }, [])
+
+  const scrollToBottom = (smooth = true) => {
+    const el = scroller.current
+    if (!el) return
+    pinned.current = true
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  }
+
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (el && pinned.current) el.scrollTop = el.scrollHeight
+  }, [activeChat?.messages])
+
+  useLayoutEffect(() => {
+    pinned.current = true
+    setAtBottom(true)
+    const el = scroller.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [activeId])
+
+  /* ---------- chat mutations ---------- */
+  const patchMsg = useCallback((chatId: string, msgId: string, patch: Partial<Msg>) => {
+    setChats((cs) =>
+      cs.map((c) => (c.id !== chatId ? c : { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, ...patch } : m)) })),
+    )
+  }, [])
+
+  /** `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills. */
+  const toApi = (history: Msg[], withSkills = false): ApiMessage[] => {
+    const out: ApiMessage[] = []
+    if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
+    // Static text, the same on every request, so cached and preserved thinking stay valid.
+    if (settings.visuals) out.push({ role: 'system', content: VISUALS_HINT })
+    const skillList = withSkills ? skillsSystemMessage(getSkills()) : null
+    if (skillList) out.push({ role: 'system', content: skillList })
+    for (const m of history) {
+      if (m.error) continue
+      // Tool rounds go back as assistant tool calls, each followed by its results.
+      if (m.role === 'assistant' && m.rounds?.length) for (const r of m.rounds) out.push(...roundToApi(r))
+      let content = m.role === 'assistant' ? splitThink(m.content).answer : m.content
+      // A skill picked with "/" rides along in that message itself (some providers hoist
+      // system messages to the top, which would make it apply to the whole chat).
+      const picked = m.role === 'user' && m.skill ? findSkill(getSkills(), m.skill) : undefined
+      if (picked) content = `${skillTurnMessage(picked)}\n\n---\n\n${content}`
+      if (content.trim()) out.push({ role: m.role, content })
+    }
+    return out
+  }
+
+  /** A quick model from the same provider as `model`, so titles never go to another provider. */
+  const titleModel = (model: string) => {
+    const provider = providerOf(model)
+    const meta = providerMeta(provider)
+    // Local servers would have to load a second model: just reuse the one that answered.
+    if (meta.kind !== 'cloud') return model
+    const same = models.filter((m) => m.provider === provider && !/audio|realtime|tts|transcribe|search|guard|vision/i.test(m.id))
+    for (const re of meta.fast ?? []) {
+      const hit = same.find((m) => re.test(m.id.slice(provider.length + 1)))
+      if (hit) return hit.id
+    }
+    return model
+  }
+
+  const makeTitle = async (chatId: string, model: string, user: string, answer: string) => {
+    const fallback = user.length > 42 ? `${user.slice(0, 40).trim()}…` : user
+    const fast = titleModel(model)
+    let title = fallback
+    try {
+      const { text } = await streamChat({
+        model: fast,
+        temperature: 0.4,
+        // Claude: a title needs no deep thought.
+        effort: isClaudeModel(fast) ? 'low' : undefined,
+        maxTokens: 400,
+        messages: [
+          {
+            role: 'system',
+            content: 'You write short titles for chat conversations. Reply with only the title: at most 5 words, no quotes, no trailing period. Use the language the user wrote in.',
+          },
+          { role: 'user', content: `User: ${user.slice(0, 500)}\n\nAssistant: ${answer.slice(0, 500)}` },
+        ],
+      })
+      const clean = splitThink(text).answer.replace(/["'“”*#]/g, '').replace(/[.!]+$/, '').trim().split('\n')[0]
+      if (clean && clean.length <= 60) title = clean
+    } catch {
+      /* fall back silently */
+    }
+    setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title } : c)))
+  }
+
+  const run = async (chatId: string, history: Msg[], msgId: string) => {
+    const ac = new AbortController()
+    abortRef.current = ac
+    setStreaming({ chatId, msgId })
+
+    const model = settings.model
+    const tools = activeTools(settings.tools)
+    const base = toApi(history, tools.some((t) => t.name === 'use_skill'))
+
+    // Finished tool rounds of this reply, and the messages they add to the history.
+    const rounds: Round[] = []
+    const extra: ApiMessage[] = []
+
+    // The model turn in progress.
+    let content = ''
+    let reasoning = ''
+    let thinkStart = 0
+    let thinkMs: number | undefined
+    let live: ToolRun[] = []
+    let notice: string | undefined
+    let frame = 0
+
+    const copyRounds = () => rounds.map((r) => ({ ...r, tools: [...r.tools] }))
+    // Once the turn asks for a tool, its text becomes a round (text, then the cards).
+    const snapshot = (): Partial<Msg> =>
+      live.length
+        ? {
+            rounds: [...copyRounds(), { content, reasoning: reasoning || undefined, thinkMs, tools: live }],
+            content: '',
+            reasoning: undefined,
+            thinkMs: undefined,
+          }
+        : { rounds: rounds.length ? copyRounds() : undefined, content, reasoning: reasoning || undefined, thinkMs }
+    const flush = () => {
+      frame = 0
+      patchMsg(chatId, msgId, snapshot())
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(flush)
+    }
+    const markThought = () => {
+      if (thinkStart && thinkMs === undefined) thinkMs = performance.now() - thinkStart
+    }
+
+    // The history before this reply is decided on the first turn and then stays
+    // byte-for-byte the same on every round (contract §4.3).
+    let prefix = base
+    let limit = knownLimit(model)
+    let trimmed = 0
+
+    const send = (round: number) => {
+      let messages: ApiMessage[]
+      let maxTokens: number | undefined
+      if (round === 0) {
+        const fit = limit ? fitToLimit(base, limit, tools) : { messages: base, maxTokens: undefined, dropped: 0 }
+        prefix = fit.messages
+        trimmed = fit.dropped
+        messages = prefix
+        maxTokens = fit.maxTokens
+      } else {
+        messages = [...prefix, ...extra]
+        maxTokens = limit ? answerRoom(messages, limit, tools) : undefined
+      }
+      return streamChat({
+        model,
+        temperature: settings.temperature,
+        effort: settings.effort,
+        messages,
+        maxTokens,
+        tools,
+        signal: ac.signal,
+        onDelta: (d) => {
+          if (d.reasoning || content.trimStart().startsWith('<think>')) thinkStart ||= performance.now()
+          if (d.reasoning) reasoning += d.reasoning
+          if (d.content) {
+            content += d.content
+            if (thinkStart && thinkMs === undefined && splitThink(content).answer) thinkMs = performance.now() - thinkStart
+          }
+          schedule()
+        },
+        // Shown as soon as it arrives (e.g. a fallback model took over), not only at the end.
+        onNotice: (text) => {
+          if (notice?.includes(text)) return
+          notice = notice ? `${notice} ${text}` : text
+          patchMsg(chatId, msgId, { notice })
+        },
+        // Cards appear and type out their arguments while the model writes them.
+        onToolCalls: (calls) => {
+          if (!tools.length) return
+          markThought()
+          live = calls.map((c, i) => ({ id: c.id || live[i]?.id || `pending-${i}`, name: c.name, args: c.arguments, status: 'running', streaming: true }))
+          schedule()
+        },
+      })
+    }
+
+    const turn = async (round: number) => {
+      try {
+        return await send(round)
+      } catch (e) {
+        // Over the plan's tokens-per-minute cap: learn the cap and retry once with less history.
+        const tooLarge = !ac.signal.aborted && !content && !reasoning && !live.length && parseTooLarge((e as Error).message ?? '')
+        if (!tooLarge) throw e
+        rememberLimit(model, tooLarge.limit)
+        limit = limit === tooLarge.limit ? Math.floor(tooLarge.limit * 0.7) : tooLarge.limit
+        if (round > 0) {
+          // Mid-reply: drop older history, never this reply's own rounds.
+          const fit = fitToLimit([...prefix, ...extra], limit, tools, extra.length + 1)
+          prefix = fit.messages.slice(0, fit.messages.length - extra.length)
+          trimmed += fit.dropped
+        }
+        return await send(round)
+      }
+    }
+
+    /** Ends the turn in progress early: its unfinished tool calls become a round that never ran. */
+    const settleLive = (why: string) => {
+      if (!live.length) return
+      rounds.push({
+        content,
+        reasoning: reasoning || undefined,
+        thinkMs,
+        tools: live.map(({ streaming: _, ...t }) => ({ ...t, status: 'cancelled' as const, result: why })),
+      })
+      live = []
+      content = ''
+      reasoning = ''
+      thinkMs = undefined
+    }
+
+    try {
+      let result
+      let stop: string | undefined
+      for (let round = 0; ; round++) {
+        content = ''
+        reasoning = ''
+        thinkStart = 0
+        thinkMs = undefined
+        live = []
+
+        result = await turn(round)
+        cancelAnimationFrame(frame)
+        frame = 0
+        markThought()
+        stop = result.stop
+        let calls = tools.length ? result.toolCalls : []
+        // Claude: a server-side fallback can replace earlier calls of this turn. Only the
+        // tool_use blocks in `native` are real; the rest never run and get no result.
+        if (result.native && calls.length) {
+          const ids = new Set(
+            result.native.flatMap((b) => (b && typeof b === 'object' && (b as { type?: unknown }).type === 'tool_use' ? [String((b as { id?: unknown }).id)] : [])),
+          )
+          calls = calls.filter((c) => ids.has(c.id))
+        }
+        if (!calls.length) {
+          live = []
+          break
+        }
+
+        const runs: ToolRun[] = calls.map((c) => ({ id: c.id, name: c.name, args: c.arguments, status: 'running' }))
+        const thisRound: Round = { content, reasoning: reasoning || undefined, thinkMs, tools: runs }
+        rounds.push(thisRound)
+        live = []
+        content = ''
+        reasoning = ''
+        thinkMs = undefined
+
+        // Arguments may be cut off when the turn hit a limit; the cap ends the loop.
+        const cutOff = stop === 'refusal' || stop === 'max_tokens' || stop === 'length'
+        if (cutOff || round >= MAX_ROUNDS) {
+          const why = cutOff ? 'Not run: the reply was cut off, so the call may be incomplete.' : `Not run: stopped after ${MAX_ROUNDS} rounds of tool use.`
+          thisRound.tools = runs.map((t) => ({ ...t, status: 'cancelled', result: why }))
+          if (!cutOff) stop = 'tool_rounds'
+          break
+        }
+
+        patchMsg(chatId, msgId, snapshot())
+        extra.push({ role: 'assistant', content: splitThink(thisRound.content).answer, tool_calls: calls, ...(result.native ? { native: result.native } : {}) })
+
+        // All calls of a round run at once; each card settles on its own.
+        await Promise.all(
+          runs.map(async (r, i) => {
+            const t0 = performance.now()
+            let next: ToolRun
+            try {
+              const out = await runTool(r.name, r.args, ac.signal)
+              next = { ...r, status: out.ok ? 'done' : 'error', result: out.text, ms: performance.now() - t0 }
+            } catch {
+              next = { ...r, status: 'cancelled', result: NOT_RUN, ms: performance.now() - t0 }
+            }
+            // A tool that finished after Stop still counts as stopped: its result never reaches the model.
+            if (ac.signal.aborted && next.status !== 'cancelled') next = { ...next, status: 'cancelled', result: NOT_RUN }
+            runs[i] = next
+            thisRound.tools = [...runs]
+            patchMsg(chatId, msgId, { rounds: copyRounds() })
+          }),
+        )
+        if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
+        for (const r of runs) extra.push(toolResult(r))
+      }
+
+      const { stats } = result
+      patchMsg(chatId, msgId, {
+        rounds: rounds.length ? copyRounds() : undefined,
+        content,
+        reasoning: reasoning || undefined,
+        thinkMs,
+        stats,
+        trimmed: trimmed || undefined,
+        stop,
+        notice: result.notice ?? notice,
+      })
+
+      const chat = chatsRef.current.find((c) => c.id === chatId)
+      const firstUser = history.find((m) => m.role === 'user')
+      if (chat?.title === NEW_TITLE && firstUser) makeTitle(chatId, model, firstUser.content, splitThink(content).answer)
+    } catch (e) {
+      cancelAnimationFrame(frame)
+      markThought()
+      settleLive(NOT_RUN)
+      const done = { rounds: rounds.length ? copyRounds() : undefined, content, reasoning: reasoning || undefined, thinkMs }
+      if (ac.signal.aborted) {
+        patchMsg(chatId, msgId, { ...done, stopped: true })
+      } else {
+        const raw = (e as Error).message || 'Unknown error'
+        const tooLarge = parseTooLarge(raw)
+        const message = tooLarge
+          ? `This chat is too long for ${prettyModel(model)} on your ${providerName(model)} plan (${tooLarge.limit.toLocaleString('en')} tokens per minute). Try a shorter message, start a new chat, or pick another model.`
+          : raw
+        patchMsg(chatId, msgId, { ...done, error: message })
+        toast(message)
+      }
+    } finally {
+      abortRef.current = null
+      setStreaming(null)
+    }
+  }
+
+  const send = (text: string, skill?: string) => {
+    if (streaming || !settings.model) return
+    const now = Date.now()
+    const userMsg: Msg = { id: uid(), role: 'user', content: text, skill, createdAt: now }
+    const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
+
+    let chatId = activeId
+    let history: Msg[]
+    if (activeChat) {
+      history = [...activeChat.messages, userMsg]
+      setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, messages: [...history, asst], updatedAt: now } : c)))
+    } else {
+      chatId = uid()
+      history = [userMsg]
+      const chat: Chat = { id: chatId, title: NEW_TITLE, messages: [userMsg, asst], createdAt: now, updatedAt: now }
+      setChats((cs) => [chat, ...cs])
+      setActiveId(chatId)
+    }
+    pinned.current = true
+    run(chatId!, history, asst.id)
+  }
+
+  const regenerate = () => {
+    if (!activeChat || streaming) return
+    const msgs = activeChat.messages
+    const lastUserIdx = msgs.map((m) => m.role).lastIndexOf('user')
+    if (lastUserIdx < 0) return
+    const history = msgs.slice(0, lastUserIdx + 1)
+    const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: Date.now() }
+    setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, messages: [...history, asst], updatedAt: Date.now() } : c)))
+    pinned.current = true
+    run(activeChat.id, history, asst.id)
+  }
+
+  const stop = () => abortRef.current?.abort()
+
+  const newChat = useCallback(() => {
+    setActiveId(null)
+    if (isNarrow()) setSidebarOpen(false)
+    requestAnimationFrame(() => composer.current?.focus())
+  }, [])
+
+  const deleteChat = (id: string) => {
+    if (streaming?.chatId === id) stop()
+    setChats((cs) => cs.filter((c) => c.id !== id))
+    if (id === activeId) setActiveId(null)
+  }
+
+  /* ---------- keyboard shortcuts ---------- */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // The settings dialog is modal: it owns Escape and the keyboard.
+      if (settingsOpen || skillsOpen) return
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        newChat()
+      } else if (mod && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        setSidebarOpen((o) => !o)
+      } else if (e.key === 'Escape' && abortRef.current) {
+        abortRef.current.abort()
+      } else if (e.key === '/' && !(e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement)) {
+        e.preventDefault()
+        composer.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [newChat, settingsOpen, skillsOpen])
+
+  /* ---------- render ---------- */
+  const isStreaming = Boolean(streaming)
+  const lastMsg = activeChat?.messages[activeChat.messages.length - 1]
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className={`app ${settings.effects ? '' : 'no-fx'} ${isStreaming ? 'is-streaming' : ''}`}>
+        {settings.effects && <Background energized={isStreaming || listening} />}
+
+        {/* Frameless window, so we draw our own title bar bits. */}
+        {status !== 'ok' && <div className="drag-strip" data-tauri-drag-region />}
+        <WindowControls />
+
+        <AnimatePresence mode="wait">
+          {status === 'loading' && (
+            <motion.div key="splash" className="splash" exit={{ opacity: 0, scale: 1.2, filter: 'blur(12px)' }} transition={{ duration: 0.35 }}>
+              <Orb size={72} state="thinking" />
+            </motion.div>
+          )}
+
+          {(status === 'nokey' || status === 'badkey') && (
+            <motion.div key="setup" className="fill" exit={{ opacity: 0, scale: 0.96 }}>
+              <SetupScreen reason={status} problems={problems} onSaved={reloadProviders} />
+            </motion.div>
+          )}
+
+          {status === 'ok' && (
+            <motion.div key="shell" className="shell" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.4 }}>
+              <AnimatePresence initial={false}>
+                {sidebarOpen && (
+                  <>
+                    <motion.div
+                      key="sb-scrim"
+                      className="scrim scrim--mobile"
+                      onClick={() => setSidebarOpen(false)}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                    />
+                    <motion.div
+                      key="sb"
+                      className="sidebar-shell"
+                      initial={{ width: 0, opacity: 0 }}
+                      animate={{ width: 280, opacity: 1 }}
+                      exit={{ width: 0, opacity: 0 }}
+                      transition={{ type: 'spring', stiffness: 380, damping: 38 }}
+                    >
+                      <Sidebar
+                        chats={chats}
+                        activeId={activeId}
+                        streamingChatId={streaming?.chatId ?? null}
+                        onSelect={(id) => {
+                          setActiveId(id)
+                          if (isNarrow()) setSidebarOpen(false)
+                        }}
+                        onNew={newChat}
+                        onDelete={deleteChat}
+                        onClose={() => setSidebarOpen(false)}
+                        onSettings={openSettings}
+                        onSkills={() => setSkillsOpen(true)}
+                      />
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+
+              <main className="main">
+                <header className="topbar" data-tauri-drag-region>
+                  <AnimatePresence initial={false}>
+                    {!sidebarOpen && (
+                      <motion.div key="tb-left" className="topbar__left" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }}>
+                        <button className="icon-btn" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar (Ctrl+B)" title="Open sidebar (Ctrl+B)">
+                          <PanelLeft size={18} />
+                        </button>
+                        <button className="icon-btn" onClick={newChat} aria-label="New chat (Ctrl+K)" title="New chat (Ctrl+K)">
+                          <SquarePen size={17} />
+                        </button>
+                        <button className="icon-btn" onClick={() => setSkillsOpen(true)} aria-label="Skills" title="Skills">
+                          <Sparkles size={17} />
+                        </button>
+                        {/* With the sidebar closed, Settings lives here instead. */}
+                        <motion.button
+                          className="icon-btn icon-btn--gear"
+                          onClick={openSettings}
+                          aria-label="Settings"
+                          title="Settings"
+                          whileHover={{ rotate: 60 }}
+                          transition={{ type: 'spring', stiffness: 300, damping: 15 }}
+                        >
+                          <Settings2 size={18} />
+                        </motion.button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                  <ModelPicker
+                    models={models}
+                    providers={providers}
+                    problems={problems}
+                    value={settings.model}
+                    onChange={(model) => setSettings((s) => ({ ...s, model }))}
+                  />
+                  <div className="topbar__spacer" data-tauri-drag-region />
+                  <span className="topbar__beam" aria-hidden />
+                </header>
+
+                <div className="scroller" ref={scroller} onScroll={onScroll}>
+                  <AnimatePresence mode="wait" initial={false}>
+                    {activeChat ? (
+                      <motion.div
+                        key={activeChat.id}
+                        ref={threadRef}
+                        className="thread"
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        transition={{ duration: 0.2 }}
+                      >
+                        {activeChat.messages.map((m) => (
+                          <Message
+                            key={m.id}
+                            msg={m}
+                            streaming={streaming?.msgId === m.id}
+                            isLast={m === lastMsg}
+                            onRegenerate={m.role === 'assistant' && m === lastMsg ? regenerate : undefined}
+                            visuals={settings.visuals}
+                          />
+                        ))}
+                      </motion.div>
+                    ) : (
+                      <motion.div key="empty" className="empty-wrap" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, scale: 0.98, filter: 'blur(6px)' }} transition={{ duration: 0.25 }}>
+                        <EmptyState onPick={(p) => composer.current?.fill(p)} />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                <AnimatePresence>
+                  {!atBottom && activeChat && (
+                    <motion.button
+                      className="to-bottom"
+                      onClick={() => scrollToBottom()}
+                      aria-label="Scroll to bottom"
+                      initial={{ opacity: 0, y: 12, scale: 0.8 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 12, scale: 0.8 }}
+                      whileHover={{ y: -2 }}
+                    >
+                      <ArrowDown size={16} />
+                    </motion.button>
+                  )}
+                </AnimatePresence>
+
+                <Composer
+                  ref={composer}
+                  streaming={isStreaming}
+                  disabled={!settings.model}
+                  dictationBlocked={groqReady ? undefined : 'Speech to text needs a Groq key'}
+                  onSend={send}
+                  onOpenSkills={() => setSkillsOpen(true)}
+                  onStop={stop}
+                  onError={toast}
+                  onListening={setListening}
+                />
+              </main>
+
+              <AnimatePresence>
+                {settingsOpen && (
+                  <SettingsPanel
+                    settings={settings}
+                    onChange={setSettings}
+                    onClose={closeSettings}
+                    chatCount={chats.length}
+                    providers={providers}
+                    models={models}
+                    problems={problems}
+                    onProvidersChanged={reloadProviders}
+                    toast={toast}
+                    onClearAll={() => {
+                      stop()
+                      setChats([])
+                      setActiveId(null)
+                    }}
+                  />
+                )}
+              </AnimatePresence>
+              <SkillsPanel open={skillsOpen} onClose={() => setSkillsOpen(false)} />
+              <UpdateCard />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="toasts" aria-live="polite">
+          <AnimatePresence>
+            {toasts.map((t) => (
+              <motion.div
+                key={t.id}
+                layout
+                className="toast"
+                initial={{ opacity: 0, y: 24, scale: 0.9 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, x: 40, transition: { duration: 0.2 } }}
+                transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+              >
+                <span className="toast__bar" />
+                <span className="toast__text">{t.text}</span>
+                <button className="icon-btn icon-btn--sm" onClick={() => setToasts((ts) => ts.filter((x) => x.id !== t.id))} aria-label="Close">
+                  <X size={14} />
+                </button>
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+      </div>
+    </MotionConfig>
+  )
+}

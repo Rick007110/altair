@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>Altair</title>
+<style>
+/* ==========================================================================
+   Altair splash: transparent 520x520 frameless window.
+   Brand tokens mirror src/styles.css.
+   ========================================================================== */
+:root {
+  --bg: #05070e;
+  --a1: #7cdcff; /* ice */
+  --a2: #4d8dff; /* azure */
+  --a3: #7d6bff; /* indigo night */
+  --a4: #ffcf70; /* starlight gold */
+  --grad: linear-gradient(120deg, var(--a1), var(--a2) 50%, var(--a3));
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-ignite: 1.08s;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  color: #f2f6fd;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* The 520x520 window, centred so a larger preview viewport still works. */
+.stage {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 520px;
+  height: 520px;
+  margin: -260px 0 0 -260px;
+  pointer-events: none;
+  contain: strict;
+}
+
+/* Everything waits on the first animation frame so CSS and canvas share t=0. */
+.stage:not(.go) *,
+.stage:not(.go) *::before,
+.stage:not(.go) *::after {
+  animation-play-state: paused !important;
+}
+
+.root {
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.45s cubic-bezier(0.5, 0, 0.75, 0);
+}
+
+/* Soft dark pool so the content reads on any wallpaper; transparent well before the edge. */
+.pool {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle closest-side at 50% 45%, rgba(125, 107, 255, 0.10), rgba(77, 141, 255, 0.05) 40%, rgba(5, 7, 14, 0) 75%),
+    radial-gradient(circle closest-side at 50% 50%,
+      rgba(5, 7, 14, 0.94) 0%,
+      rgba(5, 7, 14, 0.9) 46%,
+      rgba(5, 7, 14, 0.74) 62%,
+      rgba(5, 7, 14, 0.44) 76%,
+      rgba(5, 7, 14, 0.16) 87%,
+      rgba(5, 7, 14, 0.04) 93%,
+      rgba(5, 7, 14, 0) 97%);
+  animation: fade-in 0.5s ease-out both;
+}
+
+canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 520px;
+  height: 520px;
+}
+
+.content {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transition: filter 0.45s cubic-bezier(0.55, 0, 0.9, 0.4);
+}
+
+/* ---------- Orb host: outro swell lives here, intro spring one level down ---------- */
+.orb-host {
+  position: relative;
+  width: 120px;
+  height: 120px;
+  flex: none;
+  transition: transform 0.45s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 300px;
+  height: 300px;
+  margin: -150px 0 0 -150px;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side,
+    rgba(77, 141, 255, 0.42),
+    rgba(125, 107, 255, 0.2) 42%,
+    rgba(124, 220, 255, 0.06) 70%,
+    rgba(5, 7, 14, 0) 100%);
+  opacity: 0;
+  animation:
+    halo-in 1s var(--ease-out) var(--t-ignite) both,
+    halo-pulse 4s ease-in-out 2.2s infinite;
+}
+
+.shock {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 22px rgba(77, 141, 255, 0.85), inset 0 0 20px rgba(77, 141, 255, 0.6);
+  opacity: 0;
+  animation: shock-a 0.95s cubic-bezier(0.1, 0.7, 0.2, 1) 1.1s forwards;
+}
+
+.shock--late {
+  border-color: rgba(255, 207, 112, 0.8);
+  box-shadow: 0 0 22px rgba(125, 107, 255, 0.85), inset 0 0 18px rgba(255, 207, 112, 0.5);
+  animation: shock-b 1.15s cubic-bezier(0.1, 0.7, 0.2, 1) 1.24s forwards;
+}
+
+.orb-pop {
+  position: absolute;
+  inset: 0;
+  transform: scale(0);
+  animation: ignite 1s cubic-bezier(0.3, 0.7, 0.4, 1) var(--t-ignite) both;
+}
+
+/* ---------- Orb: same object as src/styles.css .orb (streaming state), at 120px ---------- */
+.orb {
+  --s: 120px;
+  position: relative;
+  display: block;
+  width: var(--s);
+  height: var(--s);
+  flex: none;
+  border-radius: 50%;
+  animation: breathe-soft 3.4s ease-in-out 2.1s infinite;
+}
+
+.orb__plasma {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  transform: scaleY(0.93);
+  background: radial-gradient(circle at 50% 50%, #ffffff 0%, #eef9ff 20%, #a6e3ff 44%, #4d8dff 76%, #3442c4 100%);
+  box-shadow: 0 0 calc(var(--s) * 0.45) rgba(124, 220, 255, 0.5), 0 0 calc(var(--s) * 1) rgba(77, 141, 255, 0.25);
+}
+
+/* surface currents: Altair spins fast */
+.orb__plasma::after {
+  content: '';
+  position: absolute;
+  inset: -15%;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 8%, rgba(255, 255, 255, 0.4) 17%, transparent 29%, rgba(125, 107, 255, 0.45) 50%, transparent 63%, rgba(124, 220, 255, 0.45) 80%, transparent 93%);
+  filter: blur(calc(var(--s) * 0.07));
+  mix-blend-mode: screen;
+  animation: spin 2.4s linear infinite;
+}
+
+.orb__shine {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  transform: scaleY(0.93);
+  background: radial-gradient(circle at 36% 30%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 34%),
+    radial-gradient(circle at 50% 50%, transparent 58%, rgba(16, 24, 80, 0.38) 100%);
+}
+
+/* light rays, opening up once the star ignites */
+.orb__rays {
+  --ray: 2.5px;
+  position: absolute;
+  inset: -55%;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background:
+    linear-gradient(90deg, rgba(220, 244, 255, 0) 4%, rgba(220, 244, 255, 0.95) 50%, rgba(220, 244, 255, 0) 96%) center / 100% var(--ray) no-repeat,
+    linear-gradient(0deg, rgba(220, 244, 255, 0) 4%, rgba(220, 244, 255, 0.95) 50%, rgba(220, 244, 255, 0) 96%) center / var(--ray) 100% no-repeat;
+  animation: rays-open 1.1s var(--ease-out) var(--t-ignite) both, rays-twinkle 3s ease-in-out 2.2s infinite;
+}
+.orb__rays::after {
+  content: '';
+  position: absolute;
+  inset: 24%;
+  transform: rotate(45deg);
+  opacity: 0.55;
+  background: inherit;
+}
+@keyframes rays-open {
+  from { opacity: 0; transform: scale(0.2) rotate(-30deg); }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes rays-twinkle {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.08) rotate(5deg); }
+}
+
+.orb__ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(124, 220, 255, 0.65);
+  opacity: 0;
+  animation: ripple 1.8s var(--ease-out) 2s infinite;
+}
+
+.orb__ring--late {
+  animation-delay: 2.9s;
+}
+
+/* White-hot core right after ignition. */
+.orb__core {
+  position: absolute;
+  inset: -8%;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, #fff 0%, rgba(255, 255, 255, 0.92) 40%, rgba(210, 228, 255, 0.4) 70%, rgba(210, 228, 255, 0) 100%);
+  animation: core-cool 0.9s ease-out var(--t-ignite) both;
+}
+
+/* Outro bloom. */
+.flare {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220px;
+  height: 220px;
+  margin: -110px 0 0 -110px;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side,
+    rgba(255, 255, 255, 0.95),
+    rgba(190, 215, 255, 0.6) 30%,
+    rgba(77, 141, 255, 0.25) 58%,
+    rgba(77, 141, 255, 0) 100%);
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 0.28s ease-out, transform 0.45s var(--ease-out);
+}
+
+/* ---------- Wordmark ---------- */
+.word {
+  margin-top: 34px;
+  display: flex;
+  font-size: 46px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1;
+  text-shadow: 0 0 26px rgba(77, 141, 255, 0.28);
+}
+
+.word span {
+  display: inline-block;
+  opacity: 0;
+  animation: rise 0.85s var(--ease-out) both;
+  animation-delay: calc(1.3s + var(--i) * 55ms);
+}
+
+.tag {
+  margin-top: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 11px/1 'Cascadia Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+  letter-spacing: 0.2em;
+  color: var(--a1);
+  opacity: 0;
+  animation: tag-in 0.7s var(--ease-out) 1.85s both;
+}
+
+.tag::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--a1);
+  box-shadow: 0 0 8px var(--a1);
+}
+
+.bar {
+  position: relative;
+  margin-top: 22px;
+  width: 168px;
+  height: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.07);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  opacity: 0;
+  animation: bar-in 0.8s var(--ease-out) 2.05s both;
+}
+
+.bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--grad);
+  opacity: 0.75;
+}
+
+.bar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0));
+  transform: translateX(-100%);
+  animation: shimmer 1.5s cubic-bezier(0.45, 0, 0.55, 1) 2.3s infinite;
+}
+
+/* ---------- Outro ---------- */
+.stage.is-leaving .root { opacity: 0; }
+.stage.is-leaving .content { filter: blur(14px); }
+.stage.is-leaving .orb-host { transform: scale(1.5); }
+.stage.is-leaving .flare { opacity: 1; transform: scale(1); }
+.stage.is-gone { visibility: hidden; }
+.stage.is-early .content *,
+.stage.is-early .content *::before,
+.stage.is-early .content *::after { animation-play-state: paused !important; }
+
+/* ---------- Keyframes ---------- */
+@keyframes fade-in { from { opacity: 0; } }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@keyframes breathe-soft { 50% { transform: scale(0.94); } }
+
+@keyframes ripple {
+  0% { transform: scale(1); opacity: 0.8; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+@keyframes ignite {
+  0% { transform: scale(0); }
+  36% { transform: scale(1.2); }
+  56% { transform: scale(0.92); }
+  74% { transform: scale(1.04); }
+  88% { transform: scale(0.99); }
+  100% { transform: scale(1); }
+}
+
+@keyframes core-cool {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes halo-in {
+  0% { opacity: 0; transform: scale(0.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes halo-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+@keyframes shock-a {
+  0% { transform: scale(0.2); opacity: 1; }
+  55% { opacity: 0.4; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+@keyframes shock-b {
+  0% { transform: scale(0.2); opacity: 0.9; }
+  55% { opacity: 0.3; }
+  100% { transform: scale(2.7); opacity: 0; }
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(20px) scale(0.94); filter: blur(12px); }
+  to { opacity: 1; transform: none; filter: blur(0); }
+}
+
+@keyframes tag-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 0.92; transform: none; }
+}
+
+@keyframes bar-in {
+  from { opacity: 0; transform: scaleX(0.15); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes shimmer {
+  to { transform: translateX(250%); }
+}
+
+/* ---------- Reduced motion: plain fades, no particles ---------- */
+@media (prefers-reduced-motion: reduce) {
+  canvas, .shock, .orb__core, .flare { display: none; }
+  .orb, .orb__plasma, .orb__plasma::after, .orb__rays, .orb__ring, .bar i { animation: none !important; }
+  .orb-pop, .halo, .word span, .tag, .bar { transform: none; filter: none; }
+  .orb-pop { animation: rm-fade 0.6s ease-out 0s both; }
+  .halo { animation: rm-fade 0.8s ease-out 0.1s both; }
+  .word span { animation: rm-fade 0.6s ease-out 0.2s both; }
+  .tag { animation: rm-fade 0.6s ease-out 0.35s both; }
+  .bar { animation: rm-fade 0.6s ease-out 0.45s both; }
+  .root { transition: opacity 0.3s linear; }
+  .stage.is-leaving .content { filter: none; }
+  .stage.is-leaving .orb-host { transform: none; }
+  @keyframes rm-fade { from { opacity: 0; } to { opacity: 1; } }
+}
+
+/* ---------- ?preview only: busy fake wallpaper + window outline ---------- */
+html.preview body {
+  background:
+    radial-gradient(circle at 18% 28%, rgba(0, 120, 255, 0.95), transparent 38%),
+    radial-gradient(circle at 78% 72%, rgba(0, 210, 255, 0.9), transparent 34%),
+    radial-gradient(circle at 62% 22%, rgba(255, 255, 255, 0.85), transparent 18%),
+    repeating-linear-gradient(35deg, rgba(255, 255, 255, 0.18) 0 14px, rgba(0, 0, 0, 0) 14px 34px),
+    repeating-conic-gradient(#e9eef6 0 25%, #1b2a4a 0 50%) 0 0 / 96px 96px;
+}
+.pv-frame {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 520px;
+  height: 520px;
+  margin: -261px 0 0 -261px;
+  border: 1px dashed rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+.pv-hud {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  font: 12px/1.2 Consolas, ui-monospace, monospace;
+  color: #fff;
+}
+</style>
+</head>
+<body>
+<div class="stage" id="stage" aria-hidden="true">
+  <div class="root">
+    <div class="pool"></div>
+    <canvas id="back"></canvas>
+    <div class="content">
+      <div class="orb-host" id="orb">
+        <div class="halo"></div>
+        <div class="shock"></div>
+        <div class="shock shock--late"></div>
+        <div class="orb-pop">
+          <span class="orb orb--streaming">
+            <span class="orb__plasma"></span>
+            <span class="orb__shine"></span>
+            <span class="orb__rays"></span>
+            <span class="orb__ring"></span>
+            <span class="orb__ring orb__ring--late"></span>
+            <span class="orb__core"></span>
+          </span>
+        </div>
+        <div class="flare"></div>
+      </div>
+      <div class="word"><span style="--i:0">A</span><span style="--i:1">l</span><span style="--i:2">t</span><span style="--i:3">a</span><span style="--i:4">i</span><span style="--i:5">r</span></div>
+      <div class="bar"><i></i></div>
+    </div>
+    <canvas id="front"></canvas>
+  </div>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const W = 520;
+  const H = 520;
+  const T_IGNITE = 1.1; // particles collapse, orb ignites
+  const OUTRO_MS = 450;
+
+  const params = new URLSearchParams(location.search);
+  const PREVIEW = params.has('preview');
+  const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const stage = document.getElementById('stage');
+  const backCv = document.getElementById('back');
+  const frontCv = document.getElementById('front');
+
+  // Orb centre in stage coordinates: one layout read, before any animation runs.
+  const sr = stage.getBoundingClientRect();
+  const orr = document.getElementById('orb').getBoundingClientRect();
+  const CX = orr.left - sr.left + orr.width / 2;
+  const CY = orr.top - sr.top + orr.height / 2;
+
+  // ---------- helpers ----------
+  const TAU = Math.PI * 2;
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const smooth = (a, b, v) => {
+    const x = clamp01((v - a) / (b - a));
+    return x * x * (3 - 2 * x);
+  };
+  // Fade anything within 56px of the window border so nothing is ever clipped hard.
+  const edge = (x, y) => {
+    const m = Math.min(x, y, W - x, H - y);
+    return m <= 0 ? 0 : m >= 56 ? 1 : smooth(0, 56, m);
+  };
+  // Seeded RNG so every run looks the same.
+  let seed = 7;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  const range = (a, b) => a + (b - a) * rnd();
+
+  const PAL = ['124,220,255', '77,141,255', '125,107,255', '255,207,112', '238,244,255'];
+  const pickColor = () => {
+    const r = rnd();
+    return r < 0.27 ? PAL[0] : r < 0.58 ? PAL[1] : r < 0.84 ? PAL[2] : r < 0.94 ? PAL[3] : PAL[4];
+  };
+  const rgb = PAL.reduce((m, c) => ((m[c] = 'rgb(' + c + ')'), m), {});
+
+  // Drag-damped ballistic motion, analytic so it is frame-rate independent.
+  const DRAG = 3.2;
+  const travel = (tau, k) => (1 - Math.exp(-k * tau)) / k;
+
+  // ---------- canvases ----------
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const setup = (cv) => {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    return ctx;
+  };
+  const bctx = REDUCED ? null : setup(backCv);
+  const fctx = REDUCED ? null : setup(frontCv);
+
+  // ---------- particle sets ----------
+  // 1) Intro spiral: ~360 motes falling inward in one coherent vortex.
+  const intro = [];
+  const N_INTRO = REDUCED ? 0 : 360;
+  for (let i = 0; i < N_INTRO; i++) {
+    const t0 = range(0, 0.32);
+    intro.push({
+      a0: rnd() * TAU,
+      r0: range(150, 320),
+      swirl: range(2.1, 3.6),
+      t0,
+      t1: range(0.97, 1.09),
+      size: range(0.8, 2.4),
+      col: pickColor(),
+      alpha: range(0.6, 1),
+    });
+  }
+  const introPos = (p, t, out) => {
+    const u = clamp01((t - p.t0) / (p.t1 - p.t0));
+    const r = p.r0 * (1 - Math.pow(u, 2.3));
+    const a = p.a0 + p.swirl * Math.pow(u, 1.6);
+    out.x = CX + Math.cos(a) * r;
+    out.y = CY + Math.sin(a) * r * 0.92;
+    out.u = u;
+    return out;
+  };
+
+  // 2) Ignition embers: sprayed out of the flash.
+  const embers = [];
+  if (!REDUCED) {
+    for (let i = 0; i < 80; i++) {
+      const a = rnd() * TAU;
+      const sp = range(120, 430);
+      embers.push({
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r0: range(4, 20),
+        a,
+        life: range(0.45, 1.0),
+        size: range(0.8, 1.9),
+        col: pickColor(),
+      });
+    }
+  }
+
+  // 3) Idle orbit sparks on tilted ellipses; back halves pass behind the orb.
+  const sparks = [];
+  if (!REDUCED) {
+    for (let i = 0; i < 7; i++) {
+      sparks.push({
+        R: range(80, 112),
+        flat: range(0.24, 0.42),
+        tilt: range(-0.8, 0.8),
+        speed: range(0.9, 1.6) * (i % 3 === 0 ? -1 : 1),
+        phase: rnd() * TAU,
+        size: range(1.5, 2.5),
+        col: i % 4 === 0 ? PAL[3] : i % 2 ? PAL[0] : PAL[1],
+      });
+    }
+  }
+  const sparkPos = (s, ang, out) => {
+    const lx = Math.cos(ang) * s.R;
+    const ly = Math.sin(ang) * s.R * s.flat;
+    const c = Math.cos(s.tilt);
+    const sn = Math.sin(s.tilt);
+    out.x = CX + lx * c - ly * sn;
+    out.y = CY + lx * sn + ly * c;
+    out.z = Math.sin(ang); // >0 front, <0 behind the orb
+    return out;
+  };
+
+  // 4) Outro burst: filled when outro() runs.
+  let burst = [];
+  const BURST_DRAG = 2.4;
+
+  // ---------- drawing ----------
+  const A = { x: 0, y: 0, u: 0, z: 0 };
+  const B = { x: 0, y: 0, u: 0, z: 0 };
+  const C = { x: 0, y: 0, u: 0, z: 0 };
+
+  const seg = (ctx, x1, y1, x2, y2, w, col, alpha) => {
+    if (alpha <= 0.004) return;
+    ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+    ctx.strokeStyle = rgb[col];
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  };
+
+  const glow = (ctx, x, y, r, alpha, inner, mid) => {
+    if (alpha <= 0.004 || r <= 0) return;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(' + inner + ',1)');
+    g.addColorStop(0.35, 'rgba(' + mid + ',0.55)');
+    g.addColorStop(1, 'rgba(' + mid + ',0)');
+    ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+
+  const drawIntro = (t) => {
+    if (t > 1.2) return;
+    const TR = 0.045;
+    for (let i = 0; i < intro.length; i++) {
+      const p = intro[i];
+      if (p.dead || t < p.t0) continue;
+      introPos(p, t, A);
+      if (A.u >= 1) continue;
+      introPos(p, Math.max(p.t0, t - TR), B);
+      introPos(p, Math.max(p.t0, t - TR * 2.2), C);
+      const fadeIn = smooth(0, 0.18, A.u);
+      const al = p.alpha * fadeIn * edge(A.x, A.y);
+      if (al <= 0.004) continue;
+      const w = p.size * (0.6 + 0.4 * (1 - A.u));
+      seg(bctx, C.x, C.y, B.x, B.y, w * 0.8, p.col, al * 0.3);
+      seg(bctx, B.x, B.y, A.x, A.y, w, p.col, al * 0.75);
+      seg(bctx, A.x, A.y, A.x + 0.01, A.y, w * 1.25, p.col, al);
+    }
+  };
+
+  const drawCore = (t) => {
+    // Gathering glow as the motes condense.
+    const k = smooth(0.5, T_IGNITE, t) * (1 - smooth(T_IGNITE, T_IGNITE + 0.1, t));
+    glow(bctx, CX, CY, 14 + 46 * k, k, '255,255,255', '77,141,255');
+    // Ignition flash.
+    if (t >= T_IGNITE - 0.02 && t < T_IGNITE + 0.6) {
+      const f = clamp01((t - (T_IGNITE - 0.02)) / 0.62);
+      const a = Math.pow(1 - f, 2.2);
+      glow(fctx, CX, CY, 60 + 110 * Math.sqrt(f), a, '255,255,255', '140,185,255');
+      glow(fctx, CX, CY, 30 + 40 * f, a, '255,255,255', '255,255,255');
+    }
+  };
+
+  const drawEmbers = (t) => {
+    const tau = t - T_IGNITE;
+    if (tau < 0 || tau > 1.05) return;
+    for (let i = 0; i < embers.length; i++) {
+      const e = embers[i];
+      if (tau > e.life) continue;
+      const d = travel(tau, DRAG);
+      const x = CX + Math.cos(e.a) * e.r0 + e.vx * d;
+      const y = CY + Math.sin(e.a) * e.r0 + e.vy * d;
+      const sp = Math.exp(-DRAG * tau);
+      const tx = e.vx * sp * 0.035;
+      const ty = e.vy * sp * 0.035;
+      const al = Math.pow(1 - tau / e.life, 1.4) * edge(x, y);
+      seg(fctx, x - tx, y - ty, x, y, e.size, e.col, al);
+    }
+  };
+
+  const drawSparks = (t, vis) => {
+    if (vis <= 0.004) return;
+    for (let i = 0; i < sparks.length; i++) {
+      const s = sparks[i];
+      const ang = s.phase + s.speed * t;
+      sparkPos(s, ang, A);
+      // Depth: dimmer and smaller behind the orb.
+      const front = A.z > 0;
+      const depth = 0.55 + 0.45 * A.z;
+      const ctx = front ? fctx : bctx;
+      let px = A.x;
+      let py = A.y;
+      const step = 0.07 * Math.sign(s.speed);
+      for (let k = 1; k <= 6; k++) {
+        sparkPos(s, ang - step * k, B);
+        const al = vis * depth * (1 - k / 7) * 0.8;
+        seg(ctx, B.x, B.y, px, py, s.size * (1 - k / 9) * (0.75 + 0.25 * depth), s.col, al);
+        px = B.x;
+        py = B.y;
+      }
+      seg(ctx, A.x, A.y, A.x + 0.01, A.y, s.size * 1.6 * (0.7 + 0.3 * depth), s.col, vis * depth);
+      seg(ctx, A.x, A.y, A.x + 0.01, A.y, s.size * 0.7, PAL[4], vis * depth * 0.9);
+    }
+  };
+
+  const drawBurst = (t) => {
+    const tau = t - leaveAt;
+    for (let i = 0; i < burst.length; i++) {
+      const p = burst[i];
+      if (tau > p.life) continue;
+      const d = travel(tau, BURST_DRAG);
+      const x = p.x + p.vx * d;
+      const y = p.y + p.vy * d;
+      const sp = Math.exp(-BURST_DRAG * tau);
+      const tx = p.vx * sp * 0.04;
+      const ty = p.vy * sp * 0.04;
+      const al = p.alpha * Math.pow(1 - tau / p.life, 1.3) * edge(x, y);
+      seg(fctx, x - tx, y - ty, x, y, p.size, p.col, al);
+    }
+  };
+
+  // ---------- main loop (single rAF) ----------
+  let t0 = null;
+  let tNow = 0;
+  let raf = 0;
+  let leaving = false;
+  let leaveAt = 0;
+  let finished = false;
+  let frozen = null; // preview-only seek
+  const hud = PREVIEW ? makePreview() : null;
+
+  const frame = (now) => {
+    if (t0 === null) {
+      t0 = now;
+      stage.classList.add('go'); // CSS animations start this same frame
+    }
+    const t = frozen !== null ? frozen : (now - t0) / 1000;
+    tNow = t;
+
+    bctx.clearRect(0, 0, W, H);
+    fctx.clearRect(0, 0, W, H);
+
+    if (!leaving) {
+      drawIntro(t);
+      drawCore(t);
+      drawEmbers(t);
+      drawSparks(t, smooth(1.45, 2.3, t));
+    } else {
+      if (leaveAt < T_IGNITE - 0.02) {
+        // Exit before ignition: the gathering core blooms out instead of flashing.
+        const k0 = smooth(0.5, T_IGNITE, leaveAt);
+        const d = clamp01((t - leaveAt) / 0.32);
+        glow(bctx, CX, CY, 14 + 46 * k0 + 70 * d, k0 * (1 - d * d), '255,255,255', '77,141,255');
+      } else {
+        // Let the flash and embers finish their natural decay.
+        drawCore(t);
+        drawEmbers(t);
+      }
+      drawBurst(t);
+    }
+    if (hud) hud.textContent = 't = ' + t.toFixed(2) + 's' + (leaving ? '  (outro)' : '');
+
+    if (!finished) raf = requestAnimationFrame(frame);
+  };
+
+  // ---------- outro ----------
+  let outroPromise = null;
+  let finishTimer = 0;
+
+  const spawnBurst = (t) => {
+    const list = [];
+    // In-flight intro motes reverse into an outward burst from where they are.
+    if (t < T_IGNITE + 0.1) {
+      for (let i = 0; i < intro.length; i++) {
+        const p = intro[i];
+        if (t < p.t0) continue;
+        introPos(p, t, A);
+        if (A.u >= 1) continue;
+        const dx = A.x - CX;
+        const dy = A.y - CY;
+        const len = Math.hypot(dx, dy) || 1;
+        const sp = range(180, 420);
+        list.push({
+          x: A.x, y: A.y,
+          vx: (dx / len) * sp, vy: (dy / len) * sp,
+          life: range(0.32, 0.46), size: p.size, col: p.col,
+          alpha: p.alpha * smooth(0, 0.18, A.u),
+        });
+      }
+    }
+    // Orbit sparks fling off along their path.
+    const sv = smooth(1.45, 2.3, t);
+    if (sv > 0) {
+      for (let i = 0; i < sparks.length; i++) {
+        const s = sparks[i];
+        sparkPos(s, s.phase + s.speed * t, A);
+        const dx = A.x - CX;
+        const dy = A.y - CY;
+        const len = Math.hypot(dx, dy) || 1;
+        list.push({
+          x: A.x, y: A.y,
+          vx: (dx / len) * 520, vy: (dy / len) * 520,
+          life: 0.45, size: s.size * 1.3, col: s.col, alpha: sv,
+        });
+      }
+    }
+    // A fresh ring of plasma from the orb surface, scaled to how lit the orb is.
+    const lit = smooth(T_IGNITE - 0.05, T_IGNITE + 0.3, t);
+    const n = Math.round(60 + 160 * lit);
+    const rs = 10 + 50 * lit;
+    for (let i = 0; i < n; i++) {
+      const a = rnd() * TAU;
+      const sp = range(260, 640);
+      list.push({
+        x: CX + Math.cos(a) * rs, y: CY + Math.sin(a) * rs,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: range(0.3, 0.46), size: range(0.8, 2.2), col: pickColor(), alpha: range(0.6, 1),
+      });
+    }
+    return list;
+  };
+
+  window.outro = () => {
+    if (outroPromise) return outroPromise;
+    outroPromise = new Promise((resolve) => {
+      const finish = () => {
+        finished = true;
+        cancelAnimationFrame(raf);
+        if (bctx) {
+          bctx.clearRect(0, 0, W, H);
+          fctx.clearRect(0, 0, W, H);
+        }
+        stage.classList.add('is-gone');
+        window.dispatchEvent(new Event('splash:done'));
+        resolve();
+      };
+
+      if (t0 === null && !REDUCED) {
+        // Called before the first frame: nothing has been seen yet.
+        stage.classList.add('go');
+      }
+      frozen = null;
+      leaving = true;
+      leaveAt = tNow;
+      // Orb not lit yet: hold the DOM intro where it is so nothing pops in mid-exit.
+      if (!REDUCED && leaveAt < T_IGNITE - 0.02) stage.classList.add('is-early');
+      if (!REDUCED) burst = spawnBurst(tNow);
+      stage.classList.add('is-leaving');
+      finishTimer = setTimeout(finish, REDUCED ? 320 : OUTRO_MS + 20);
+    });
+    return outroPromise;
+  };
+
+  // ---------- start ----------
+  if (REDUCED) {
+    stage.classList.add('go');
+  } else {
+    raf = requestAnimationFrame(frame);
+  }
+
+  // ---------- ?preview testing aid ----------
+  function makePreview() {
+    document.documentElement.classList.add('preview');
+    const frameEl = document.createElement('div');
+    frameEl.className = 'pv-frame';
+    const hudEl = document.createElement('div');
+    hudEl.className = 'pv-hud';
+    document.body.append(frameEl, hudEl);
+    // Freeze the whole scene at a time (seconds) for inspection: __seek(1.2)
+    window.__seek = (s) => {
+      frozen = s;
+      document.getAnimations().forEach((a) => {
+        a.pause();
+        a.currentTime = s * 1000;
+      });
+    };
+    // Freeze the exit `ms` milliseconds in (starts it if needed): __seekOutro(150)
+    window.__seekOutro = (ms) => {
+      if (!leaving) window.outro();
+      clearTimeout(finishTimer);
+      frozen = leaveAt + ms / 1000;
+      document.getAnimations().forEach((a) => {
+        a.pause();
+        if (a instanceof CSSTransition) a.currentTime = ms;
+      });
+    };
+    if (!params.has('hold')) {
+      setTimeout(() => {
+        window.outro().then(() => setTimeout(() => location.reload(), 700));
+      }, 4000);
+    }
+    return hudEl;
+  }
+})();
+</script>
+</body>
+</html>

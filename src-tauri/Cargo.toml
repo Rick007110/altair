@@ -1,0 +1,45 @@
+[package]
+name = "harness"
+version = "0.1.0"
+description = "Altair, an animated AI chat app"
+edition = "2024"
+rust-version = "1.94.1"
+
+[lib]
+name = "harness_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+tauri = { version = "2.13.1", features = [] }
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "json", "rustls", "multipart"] }
+futures-util = "0.3.34"
+tokio = { version = "1.54.2", features = ["macros", "sync", "time", "net"] }
+# Page text in the charset the page declares (fetch_url).
+encoding_rs = "0.8.44"
+keyring-core = "1.1.0"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-opener = "2.7.3"
+# Claude, through the official SDK. Only the Messages/Models API and TLS: no managed-agents types, no `log` bridge.
+anthropic = { version = "0.3.0", default-features = false, features = ["rustls"] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+
+[dev-dependencies]
+# The SDK's mock HTTP client for unit tests.
+anthropic = { version = "0.3.0", default-features = false, features = ["rustls", "test-util"] }
+# A small HTTP server for the fetch_url tests.
+tokio = { version = "1.54.2", features = ["io-util"] }
+
+# Small, lean release binary.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

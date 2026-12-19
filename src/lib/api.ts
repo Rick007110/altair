@@ -1,0 +1,269 @@
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type { Effort, ModelInfo, ProviderProblem, ProviderState, Stats } from './types'
+import { isClaudeModel } from './providers'
+
+/** A tool as the model sees it (see docs/CONTRACT-tools.md §2). */
+export type ToolDef = { name: string; description: string; parameters: Record<string, unknown> }
+
+/** One tool call the model made; `arguments` is raw JSON text. */
+export type ToolCall = { id: string; name: string; arguments: string }
+
+/** The neutral message format every backend translates (contract §2). */
+export type ApiMessage =
+  | { role: 'system' | 'user'; content: string }
+  | {
+      role: 'assistant'
+      content: string
+      tool_calls?: ToolCall[]
+      /** Claude only: this turn's content blocks, sent back unchanged within one reply. Never stored. */
+      native?: unknown[]
+    }
+  | { role: 'tool'; tool_call_id: string; name: string; content: string; is_error?: boolean }
+
+/** True inside the Windows app. Altair is app-only: in a plain browser main.tsx shows a notice instead. */
+export const IS_APP = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+export class ApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message)
+  }
+}
+
+/** Calls a Rust command and turns its { message, status } error into an ApiError. */
+async function call<T>(cmd: string, args?: Record<string, unknown> | Uint8Array, headers?: Record<string, string>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args, headers ? { headers } : undefined)
+  } catch (e: any) {
+    if (e && typeof e === 'object' && 'message' in e) throw new ApiError(e.message, e.status ?? 500)
+    throw new ApiError(String(e), 500)
+  }
+}
+
+export async function getProviders(): Promise<ProviderState[]> {
+  return call<ProviderState[]>('list_providers')
+}
+
+export interface ModelList {
+  models: ModelInfo[]
+  /** Providers whose list failed (a local server that's off is simply absent). */
+  problems: ProviderProblem[]
+}
+
+export async function getModels(): Promise<ModelList> {
+  const data = await call<Partial<ModelList>>('list_models')
+  return { models: data.models ?? [], problems: data.problems ?? [] }
+}
+
+/** Checks a provider's connection; resolves with how many chat models it offers. */
+export async function testProvider(provider: string): Promise<number> {
+  return call<number>('test_provider', { provider })
+}
+
+/** The backend checks the key with the provider before storing it. */
+export const setKey = (key: string, provider: string) => call<void>('set_key', { key, provider })
+export const clearKey = (provider: string) => call<void>('clear_key', { provider })
+/** `url: ''` resets to the default; `name` is for `custom` only. */
+export const setProvider = (provider: string, opts: { url?: string; name?: string }) =>
+  call<ProviderState>('set_provider', { provider, ...opts })
+
+/** Opens a link in the real browser (the app's webview would navigate away). */
+export async function openExternal(url: string) {
+  const { openUrl } = await import('@tauri-apps/plugin-opener')
+  return openUrl(url)
+}
+
+export interface Transcript {
+  text: string
+  segments?: { text: string; no_speech_prob?: number; avg_logprob?: number }[]
+}
+
+/** Sends one recorded speech segment to Groq Whisper (through Rust). */
+export async function transcribe(audio: Blob, opts: { model: string; prompt?: string }): Promise<Transcript> {
+  const mime = audio.type || 'audio/webm'
+  const headers: Record<string, string> = { 'x-mime': mime, 'x-model': opts.model }
+  // Headers must be ASCII; Whisper's prompt only needs the recent tail anyway.
+  if (opts.prompt) headers['x-prompt'] = encodeURIComponent(opts.prompt.slice(-400))
+  return call<Transcript>('transcribe', new Uint8Array(await audio.arrayBuffer()), headers)
+}
+
+export const appReady = () => call<void>('app_ready').catch(() => {})
+
+/** What the backend sends while a reply streams, whatever the provider (see src-tauri/src/providers.rs). */
+export type StreamEvent =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'tool_call'; index: number; id?: string; name?: string; args?: string }
+  | { type: 'usage'; inputTokens?: number; outputTokens: number; genMs?: number; totalMs?: number }
+  /** Something to tell the user about this reply (e.g. Claude handed it to a fallback model). */
+  | { type: 'notice'; text: string }
+  /** Claude only, when it stopped to use tools: the turn's content blocks, to send back next round. */
+  | { type: 'native'; content: unknown[] }
+  | { type: 'done'; stop?: string }
+  | { type: 'error'; message: string; status: number }
+
+interface StreamArgs {
+  /** `provider:model` */
+  model: string
+  messages: ApiMessage[]
+  temperature?: number
+  /** Claude only: how hard it thinks. Ignored for other providers. */
+  effort?: Effort
+  maxTokens?: number
+  /** Absent or empty: the model gets no tools. */
+  tools?: ToolDef[]
+  signal?: AbortSignal
+  onDelta?: (d: { content?: string; reasoning?: string }) => void
+  /** A `notice` event arrived (they're also joined into the resolved `notice`). */
+  onNotice?: (text: string) => void
+  /** The tool calls so far, every time one of them grows (arguments stream in fragments). */
+  onToolCalls?: (calls: ToolCall[]) => void
+}
+
+/**
+ * Streams a reply; resolves with speed stats (the provider's own when it reports them),
+ * the provider's stop reason and any notices it sent.
+ */
+export async function streamChat({ model, messages, temperature, effort, maxTokens, tools, signal, onDelta, onNotice, onToolCalls }: StreamArgs) {
+  const started = performance.now()
+  // Claude takes effort instead of temperature (the backend would drop temperature anyway).
+  const body: Record<string, unknown> = isClaudeModel(model)
+    ? { model, messages, effort, max_completion_tokens: maxTokens }
+    : { model, messages, temperature, max_completion_tokens: maxTokens }
+  if (tools?.length) body.tools = tools
+  let stats: Stats | undefined
+  let text = ''
+  let stop: string | undefined
+  let native: unknown[] | undefined
+  const notices: string[] = []
+  let finished = false
+  // Tool calls arrive as fragments keyed by index: the first has id and name, the rest add arguments.
+  const calls: ToolCall[] = []
+
+  /** Handles one event. Returns true when the reply is complete. */
+  const onEvent = (e: StreamEvent): boolean => {
+    switch (e.type) {
+      case 'text':
+        text += e.text
+        onDelta?.({ content: e.text })
+        break
+      case 'reasoning':
+        onDelta?.({ reasoning: e.text })
+        break
+      case 'tool_call': {
+        const i = Number.isInteger(e.index) && e.index >= 0 ? e.index : calls.length
+        const call = (calls[i] ??= { id: '', name: '', arguments: '' })
+        if (e.id) call.id = e.id
+        if (e.name) call.name = e.name
+        if (e.args) call.arguments += e.args
+        onToolCalls?.(calls.filter(Boolean).map((c) => ({ ...c })))
+        break
+      }
+      case 'native':
+        if (Array.isArray(e.content)) native = e.content
+        break
+      case 'usage': {
+        const elapsed = performance.now() - started
+        const genMs = e.genMs ?? elapsed
+        stats = { tokens: e.outputTokens, tps: e.outputTokens / Math.max(genMs / 1000, 0.001), ms: e.totalMs ?? elapsed }
+        break
+      }
+      case 'notice':
+        if (e.text && !notices.includes(e.text)) {
+          notices.push(e.text)
+          onNotice?.(e.text)
+        }
+        break
+      case 'error':
+        throw new ApiError(e.message, e.status)
+      case 'done':
+        stop = e.stop
+        finished = true
+        return true
+    }
+    return false
+  }
+
+  await streamViaApp(model, body, signal, onEvent, () => finished)
+
+  if (!finished && !signal?.aborted) throw new ApiError('The stream ended unexpectedly. Try again.', 502)
+
+  if (!stats) {
+    const ms = performance.now() - started
+    const tokens = Math.max(1, Math.round(text.length / 4))
+    stats = { tokens, tps: tokens / (ms / 1000), ms }
+  }
+  // Some servers leave out ids; the history needs one to pair each call with its result.
+  const toolCalls = calls.filter((c) => c && c.name).map((c) => ({ ...c, id: c.id || `call_${Math.random().toString(36).slice(2, 12)}` }))
+  return { stats, text, stop, native, toolCalls, notice: notices.length ? notices.join(' ') : undefined }
+}
+
+/** What `fetch_url` returns (contract §5). */
+export interface FetchedPage {
+  url: string
+  finalUrl: string
+  status: number
+  contentType: string
+  title: string | null
+  text: string
+  truncated: boolean
+}
+
+/** Reads a web page through the backend (no CORS there, and it refuses private networks). */
+export async function fetchUrl(url: string, signal?: AbortSignal): Promise<FetchedPage> {
+  // A Tauri command can't be cancelled; Stop just stops waiting for it.
+  return new Promise<FetchedPage>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    call<FetchedPage>('fetch_url', { url })
+      .then(resolve, reject)
+      .finally(() => signal?.removeEventListener('abort', onAbort))
+  })
+}
+
+/** Rust sends events over a Tauri channel. */
+async function streamViaApp(
+  model: string,
+  body: object,
+  signal: AbortSignal | undefined,
+  onEvent: (e: StreamEvent) => boolean,
+  isDone: () => boolean,
+) {
+  const id = Math.random().toString(36).slice(2)
+  let failure: unknown
+  let wake: () => void = () => {}
+  const channel = new Channel<StreamEvent>()
+  channel.onmessage = (e) => {
+    if (failure || isDone()) return
+    try {
+      if (onEvent(e)) wake()
+    } catch (err) {
+      failure = err
+      wake()
+    }
+  }
+  const cancel = () => void invoke('cancel_chat', { id })
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    await call<void>('chat_stream', { id, model, body, onEvent: channel })
+    // The command can resolve a moment before its last channel messages land.
+    if (!isDone() && !failure && !signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        wake = resolve
+        window.setTimeout(resolve, 400)
+      })
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
+  if (failure) throw failure
+}
+
+/** Some models (qwen, deepseek) put their reasoning inline in <think> tags. */
+export function splitThink(content: string): { think: string; answer: string; thinking: boolean } {
+  const trimmed = content.trimStart()
+  if (!trimmed.startsWith('<think>')) return { think: '', answer: content, thinking: false }
+  const end = trimmed.indexOf('</think>')
+  if (end === -1) return { think: trimmed.slice(7), answer: '', thinking: true }
+  return { think: trimmed.slice(7, end), answer: trimmed.slice(end + 8).trimStart(), thinking: false }
+}

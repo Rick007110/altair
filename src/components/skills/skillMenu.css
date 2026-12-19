@@ -1,0 +1,171 @@
+/* "/" skill menu above the composer, and the picked-skill chip. */
+.skill-menu {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 10px);
+  z-index: 5;
+  max-height: min(360px, 50vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-2);
+  background: rgba(12, 16, 27, 0.94);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+  transform-origin: bottom left;
+}
+
+.skill-menu__head {
+  padding: 9px 14px 6px;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.skill-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+}
+
+.skill-menu__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.skill-menu__item.is-off { opacity: 0.6; }
+
+.skill-menu__hl {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: rgba(var(--tone), 0.12);
+  box-shadow: inset 0 0 0 1px rgba(var(--tone), 0.28);
+}
+
+.skill-menu__icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: rgb(var(--tone));
+  background: rgba(var(--tone), 0.12);
+}
+
+.skill-menu__text {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.skill-menu__text b {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.skill-menu__text small {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.skill-menu__empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 6px 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-2);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.skill-menu__empty:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+
+.skill-menu__foot {
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.skill-menu__foot kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  border: 1px solid var(--border-2);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 0 0 6px;
+  padding: 3px 4px 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: rgb(var(--tone));
+  background: rgba(var(--tone), 0.12);
+  box-shadow: inset 0 0 0 1px rgba(var(--tone), 0.3), 0 0 18px -6px rgba(var(--tone), 0.6);
+}
+.skill-chip button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.skill-chip button:hover { background: rgba(var(--tone), 0.2); }
+
+/* On a sent message */
+.msg-skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-end;
+  margin-bottom: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: rgb(var(--tone));
+  background: rgba(var(--tone), 0.1);
+  box-shadow: inset 0 0 0 1px rgba(var(--tone), 0.25);
+}
+
+/* The menu sits in .composer-wrap, above the composer (the wrap has 24px side padding). */
+.composer-wrap > .skill-menu {
+  left: 34px;
+  right: 34px;
+  bottom: calc(100% + 8px);
+}
+.skill-chip-row {
+  display: flex;
+  padding: 10px 14px 0;
+}
+.skill-chip-row .skill-chip { margin: 0; }

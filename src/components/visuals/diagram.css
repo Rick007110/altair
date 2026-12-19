@@ -1,0 +1,152 @@
+/* Mermaid diagrams inside the visual frame. */
+.diagram {
+  position: relative;
+  min-height: 120px;
+}
+
+.diagram__svg {
+  display: flex;
+  justify-content: center;
+  padding: 18px 16px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.diagram__svg > svg {
+  display: block;
+  flex: none;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+/* Mermaid's own text is crisp; keep selection from fighting the drag in the enlarged view. */
+.diagram__svg text {
+  text-rendering: geometricPrecision;
+}
+
+.diagram__loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+.diagram__dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.diagram__dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--a4, #ffcf70);
+  animation: diagram-dot 1s ease-in-out infinite;
+}
+.diagram__dots i:nth-child(2) { animation-delay: 0.15s; background: var(--a3, #7d6bff); }
+.diagram__dots i:nth-child(3) { animation-delay: 0.3s; background: var(--a2, #4d8dff); }
+@keyframes diagram-dot {
+  0%, 100% { opacity: 0.35; transform: translateY(0) scale(0.8); }
+  50% { opacity: 1; transform: translateY(-4px) scale(1); }
+}
+
+/* Enlarged: a pannable, zoomable stage. */
+.diagram--big {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+.diagram__stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  background:
+    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.055) 1px, transparent 0) 0 0 / 22px 22px,
+    radial-gradient(ellipse at 50% 40%, rgba(125, 107, 255, 0.06), transparent 70%);
+}
+.diagram__stage:active {
+  cursor: grabbing;
+}
+.diagram__svg--pan {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  padding: 0;
+  overflow: visible;
+  transform-origin: 0 0;
+}
+.diagram__svg--pan > svg {
+  max-width: none;
+}
+.diagram__svg--pan.is-smooth {
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.diagram__tools {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  background: rgba(13, 17, 27, 0.82);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 40px -16px rgba(0, 0, 0, 0.9);
+}
+.diagram__zoom {
+  min-width: 46px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.diagram__sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border-2);
+}
+.diagram__png {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: 500 12px var(--font-body);
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+.diagram__png:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.diagram__png:disabled { opacity: 0.5; cursor: progress; }
+
+.diagram__hint {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.no-fx .diagram__dots i { animation: none; }
+.no-fx .diagram__svg--pan.is-smooth { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .diagram__dots i { animation: none; }
+  .diagram__svg--pan.is-smooth { transition: none; }
+}
