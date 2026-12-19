@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
-    "icon": "node scripts/make-icon.mjs && tauri icon src-tauri/app-icon.png"
+    "icon": "node scripts/make-icon.mjs && tauri icon src-tauri/app-icon.png",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.2.10",
