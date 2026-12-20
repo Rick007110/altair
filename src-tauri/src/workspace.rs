@@ -96,7 +96,7 @@ fn keys(p: &Path) -> Vec<String> {
         .collect()
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     keys(a) == keys(b)
 }
 

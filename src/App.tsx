@@ -2,10 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { ArrowDown, MonitorSmartphone, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
-import { ApiError, appReady, deleteRecordings, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
+import { ApiError, appReady, deleteRecordings, getModels, getProviders, previewState, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
-import { activeTools, runTool, toolByName, type ToolCtx } from './lib/tools'
+import { activeTools, runTool, toolByName, type ShownPreview, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
 import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
@@ -47,6 +47,19 @@ const FILE_TOOLS = ['write_file', 'edit_file']
 /** The system line that tells the model where it works (contract §4). */
 const workspaceLine = (path: string) =>
   `The user's workspace folder is "${folderName(path)}" (${path}). File tools and commands work inside it; use paths relative to it.`
+
+/** Added to the workspace line while open_preview is offered: "show it" means Altair's own preview. */
+const PREVIEW_HINT =
+  "Altair has a Preview panel beside this chat that shows local websites. When the user asks to show, preview, open, view or run the site (in any language), call open_preview: it starts the dev server or a file server and opens the panel. Never tell the user to open a browser or start the server themselves."
+
+/** Same site: the panel may tidy the address or the page may move on (`/` → `/index.html`). */
+const sameOrigin = (a: string, b: string) => {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
 
 /** Chat titles made without a model: at most this many characters. */
 const TITLE_MAX = 42
@@ -148,6 +161,8 @@ export default function App() {
 
   const chatsRef = useRef(chats)
   chatsRef.current = chats
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
   const abortRef = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -350,6 +365,7 @@ export default function App() {
     preview?: ChatPreview,
     canSee = false,
     recTools = false,
+    previewHint = false,
   ): Promise<ApiMessage[]> => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
@@ -358,7 +374,7 @@ export default function App() {
     const skillList = withSkills ? skillsSystemMessage(getSkills()) : null
     if (skillList) out.push({ role: 'system', content: skillList })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
-    if (workspace) out.push({ role: 'system', content: workspaceLine(workspace) })
+    if (workspace) out.push({ role: 'system', content: previewHint ? `${workspaceLine(workspace)} ${PREVIEW_HINT}` : workspaceLine(workspace) })
     if (preview?.url) {
       const width = getPreviewLive().viewportWidth || DEVICES[preview.device].width || 1280
       out.push({ role: 'system', content: previewSystemLine(getPreviewLive().url || preview.url, preview.device, width) })
@@ -480,8 +496,9 @@ export default function App() {
     const model = settings.model
     const light = lightFor(model)
     const canSee = models.find((m) => m.id === model)?.vision === true
-    // The preview tools are offered while the chat's preview shows a page.
-    const previewOpen = Boolean(preview?.url)
+    // The preview tools are offered while the chat's preview shows a page. Checked again before
+    // every round, so a preview open_preview opened brings them in on the next one.
+    let previewOpen = Boolean(preview?.url)
     // The recording tools, while the chat has a recording (by the labels the model reads).
     const labels = recordingLabels(history)
     const recordings = new Map<string, Recording>()
@@ -489,10 +506,12 @@ export default function App() {
     // Light mode keeps only the workspace, preview and recording tools (when the chat has a
     // folder, an open preview or a recording): no general tools, no skills list. Without any of
     // them it offers no tools at all.
-    const tools = activeTools(settings.tools, Boolean(workspace), previewOpen, recordings.size > 0).filter((t) => {
-      const def = toolByName(t.name)
-      return !light || def?.workspace || def?.preview || def?.recording
-    })
+    const offeredTools = () =>
+      activeTools(settings.tools, Boolean(workspace), previewOpen, recordings.size > 0).filter((t) => {
+        const def = toolByName(t.name)
+        return !light || def?.workspace || def?.preview || def?.recording
+      })
+    let tools = offeredTools()
     // Image parts tools returned during this reply, by call id (saved rounds keep only files).
     const toolImages = new Map<string, Part[]>()
     // Built in the try below (attachments are read back first).
@@ -661,6 +680,7 @@ export default function App() {
         previewOpen ? preview : undefined,
         canSee,
         tools.some((t) => toolByName(t.name)?.recording),
+        tools.some((t) => t.name === 'open_preview'),
       )
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
@@ -671,6 +691,12 @@ export default function App() {
         thinkStart = 0
         thinkMs = undefined
         live = []
+        if (round > 0) {
+          // The preview may have opened (open_preview, or the user) or closed since the last round.
+          const now = chatsRef.current.find((c) => c.id === chatId)
+          if (now) previewOpen = Boolean(now.preview?.url)
+          tools = offeredTools()
+        }
 
         result = await turn(round)
         cancelAnimationFrame(frame)
@@ -762,6 +788,11 @@ export default function App() {
               chatId,
               canSee,
               recordings,
+              showPreview: async (url, device, signal) => {
+                const shown = await showPreviewFor(chatId, url, device, signal)
+                if (shown.shown) previewOpen = true
+                return shown
+              },
               preview: previewOpen
                 ? {
                     device: () => chatsRef.current.find((c) => c.id === chatId)?.preview?.device ?? getPreviewLive().device,
@@ -791,7 +822,7 @@ export default function App() {
             runs[i] = next
             showRuns()
             // A background command (or a stop) changes the Processes list right away.
-            if (r.name === 'run_command' || r.name === 'stop_command') refreshProcesses()
+            if (r.name === 'run_command' || r.name === 'stop_command' || r.name === 'open_preview') refreshProcesses()
           }),
         )
         cancelAnimationFrame(outFrame)
@@ -917,6 +948,46 @@ export default function App() {
   }
 
   const togglePreview = () => setPreview(preview ? undefined : { url: lastPreviewUrl(), device: 'desktop' })
+
+  /**
+   * open_preview: opens the preview of the chat a reply belongs to at `url` (also a chat made
+   * this instant) and waits until the page shows, then until it has loaded.
+   */
+  const showPreviewFor = async (chatId: string, url: string, device: PreviewDevice | undefined, signal: AbortSignal): Promise<ShownPreview> => {
+    const before = chatsRef.current.find((c) => c.id === chatId)?.preview
+    const next: ChatPreview = { url, device: device ?? before?.device ?? 'desktop' }
+    setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, preview: next } : c)))
+    // One webview for the open chat: another chat's preview opens when the user goes back to it.
+    if (activeIdRef.current !== chatId)
+      return { shown: false, url, title: '', note: `The preview of this chat is set to ${url}; it shows when the user opens this chat again.` }
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal.aborted) reject(new DOMException('Aborted', 'AbortError'))
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+    })
+    const until = (test: Parameters<typeof waitForPreview>[0], ms: number) => Promise.race([waitForPreview(test, ms), aborted])
+    // The panel slides in, checks the address and opens the page (a slow server counts as up after 6 s).
+    const opened = await until((s) => s.open && sameOrigin(s.url, url), 30_000)
+    if (!opened)
+      return {
+        shown: false,
+        url,
+        title: '',
+        note: `The preview panel is open at ${url}, but nothing answered there within 30 s. The panel offers "Try again"; tell the user what happened.`,
+      }
+    // Loaded: a dev server may still build the page on its first request.
+    const t0 = Date.now()
+    let st = await previewState().catch(() => null)
+    while (st?.loading && Date.now() - t0 < 60_000) {
+      await until(() => false, 400)
+      st = await previewState().catch(() => null)
+    }
+    if (st && !st.title) {
+      await until((s) => Boolean(s.title), 1500)
+      st = await previewState().catch(() => st)
+    }
+    const live = getPreviewLive()
+    return { shown: live.open, url: st?.url || live.url || url, title: st?.title || live.title || '' }
+  }
 
   /** preview_set_device: the chat's device changes, then wait until the page has its new size. */
   const setPreviewDevice = async (chatId: string, device: PreviewDevice) => {

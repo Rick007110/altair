@@ -66,5 +66,10 @@ Tool results can now contain image parts (`content: Part[]` on tool messages, ph
 
 The system prompt, while the preview is open, gets one line: "A live preview of <url> is open at <device> (<width> px). Use the preview tools to look at it and test it; edit the project's files to change it."
 
+## 4b. open_preview and the file server
+- `open_preview` (`url?`, `device?`; a workspace tool, so also offered in light mode): with `url` it opens the panel there. Otherwise: a running dev server for the folder (Processes, same command) is reused; else `find_dev_command` → the run_command approval card → `startDevServer` (`src/lib/devServer.ts`, shared with the panel's "Start the dev server") watches its log for the address (60 s); no dev script → `serve_folder`. Then the chat's panel opens and the tool waits until the page has loaded. The tool list is computed again before every round, so the preview tools are offered right after it.
+- `serve_folder({ root, dir? })` → `{ url, dir }` (Rust `serve.rs`): a static server on 127.0.0.1 with a free port, `http://localhost:<port>/`. Without `dir` it serves the first of the root, `public/`, `site/`, `dist/`, `src/` that has an index.html (404 when none). GET/HEAD, single byte ranges, `Cache-Control: no-store`, no directory listings, only local Host headers. Paths go through `workspace::resolve`, and dot files/folders and colons are refused. `stop_serving({ root })`; all stop when the main window closes and on exit.
+- While open_preview is offered, the workspace system line adds that "show/preview/run the site" means open_preview.
+
 ## 5. Not in this phase
 Recording (phase 7), Alt-measure between elements (later, if wanted), non-local addresses.

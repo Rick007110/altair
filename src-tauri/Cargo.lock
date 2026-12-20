@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anthropic",
  "base64 0.23.1",

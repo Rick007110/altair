@@ -462,6 +462,9 @@ export const previewPick = (on: boolean) => call<void>('preview_pick', { on })
 export const previewState = () => call<PreviewPageState>('preview_state')
 /** The workspace's dev server command, from package.json and the lockfile; null when there is none. */
 export const findDevCommand = (root: string) => call<{ command: string; script: string } | null>('find_dev_command', { root })
+/** Serves a plain site (no dev script) from the workspace: `dir` inside it, or the first of the root, public/, site/, dist/, src/ with an index.html. */
+export const serveFolder = (root: string, dir?: string) => call<{ url: string; dir: string }>('serve_folder', { root, dir })
+export const stopServing = (root: string) => call<number>('stop_serving', { root })
 
 /* ---------- recording the preview (docs/CONTRACT-recording.md §2) ---------- */
 

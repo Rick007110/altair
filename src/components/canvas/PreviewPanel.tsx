@@ -29,8 +29,6 @@ import {
   previewPick,
   previewScreenshot,
   previewState,
-  processLog,
-  runCommand,
   type PickedElement,
   type PreviewPageState,
 } from '../../lib/api'
@@ -38,7 +36,6 @@ import {
   DEVICES,
   DEVICE_ORDER,
   NOT_LOCAL,
-  findServerUrl,
   isLocalUrl,
   normalizeLocalUrl,
   rememberPreviewUrl,
@@ -51,7 +48,7 @@ import {
 } from '../../lib/preview'
 import { isPreviewCovered, subscribeCover, usePreviewCovered } from '../../lib/previewCover'
 import { MAX_PICKS, addPick } from '../../lib/picks'
-import { plain } from '../../lib/tools'
+import { DevServerError, isKnownServerUrl, probe, rememberServer, startDevServer } from '../../lib/devServer'
 import { folderName } from '../WorkspaceChip'
 import { refreshProcesses } from '../Processes'
 import type { ChatPreview, PreviewDevice } from '../../lib/types'
@@ -82,24 +79,6 @@ type Status = 'empty' | 'probing' | 'down' | 'starting' | 'live' | 'failed'
 
 /** Guides are kept per chat while the app runs. */
 const guideStore = new Map<string, Guide[]>()
-
-/** Does anything answer at `url`? A refused connection fails fast; a slow server counts as up. */
-async function probe(url: string): Promise<boolean> {
-  const ac = new AbortController()
-  let slow = false
-  const timer = window.setTimeout(() => {
-    slow = true
-    ac.abort()
-  }, 6000)
-  try {
-    await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ac.signal })
-    return true
-  } catch {
-    return slow
-  } finally {
-    window.clearTimeout(timer)
-  }
-}
 
 /** The sidebar's width when it takes room beside the chat (not when it floats over it). */
 function sidebarWidth() {
@@ -375,7 +354,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     setPageState(null)
     setStatus((s) => (s === 'starting' ? s : 'probing'))
     void (async () => {
-      const ok = trusted.current.has(url) || (await probe(url))
+      const ok = trusted.current.has(url) || isKnownServerUrl(url) || (await probe(url))
       if (!live) return
       if (ok) void openUrl(url)
       else setStatus('down')
@@ -629,54 +608,34 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     if (!workspace || !dev) return
     setConfirming(false)
     const ticket = ++starterLive.current
-    const id = `dev-${Date.now().toString(36)}`
     let log = ''
-    let found = false
     setStatus('starting')
     setStarter({ log: '' })
     const alive = () => ticket === starterLive.current
-    const show = () => alive() && setStarter((s) => (s ? { ...s, log: log.slice(-6000) } : s))
-    const check = () => {
-      if (found) return
-      const url = findServerUrl(log)
+    try {
+      const url = await startDevServer(workspace, dev.command, {
+        alive,
+        onLog: (l) => {
+          log = l
+          if (alive()) setStarter((s) => (s ? { ...s, log: l.slice(-6000) } : s))
+        },
+        onStarted: () => refreshProcesses(),
+      })
       if (!url) return
-      found = true
       trusted.current.add(url)
+      rememberServer(workspace, url)
       if (!alive()) return
       setStarter(null)
       setStatus('probing')
       if (url === previewRef.current.url) retry()
       else onChangeRef.current({ ...previewRef.current, url })
-    }
-    const fail = (error: string) => alive() && setStarter({ log: log.slice(-6000), error })
-    try {
-      const r = await runCommand(workspace, { id, command: dev.command, background: true }, (text) => {
-        log = (log + plain(text)).slice(-40_000)
-        show()
-        check()
-      })
-      refreshProcesses()
-      if (plain(r.output).length > log.length) log = plain(r.output)
-      show()
-      check()
-      if (found) return
-      if (!r.running) return fail(`The dev server stopped${r.code !== null ? ` (exit code ${r.code})` : ''} before it printed an address.`)
-      // It runs in the background now: read its log until it prints the address.
-      const until = Date.now() + 120_000
-      while (!found && alive()) {
-        await new Promise((res) => window.setTimeout(res, 800))
-        if (!alive()) return
-        const l = await processLog(id).catch(() => null)
-        if (!l) return fail('The dev server is no longer listed in Processes.')
-        log = plain(l.output).slice(-40_000)
-        show()
-        check()
-        if (found) return
-        if (!l.running) return fail(`The dev server stopped${l.code !== null ? ` (exit code ${l.code})` : ''} before it printed an address.`)
-        if (Date.now() > until) return fail("It's running, but no local address showed up in its output yet. Type the address above when it's ready.")
-      }
     } catch (e) {
-      fail((e as Error).message || "The command didn't start.")
+      if (!alive()) return
+      const error =
+        e instanceof DevServerError && e.problem === 'timeout'
+          ? "It's running, but no local address showed up in its output yet. Type the address above when it's ready."
+          : (e as Error).message || "The command didn't start."
+      setStarter({ log: log.slice(-6000), error })
     }
   }
 

@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "0.5.0"
+version = "0.5.1"
 description = "Altair, an animated AI chat app"
 edition = "2024"
 rust-version = "1.94.1"
@@ -19,7 +19,8 @@ serde = { version = "1.0", features = ["derive"] }
 tauri = { version = "2.13.1", features = ["unstable"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["stream", "json", "rustls", "multipart"] }
 futures-util = "0.3.34"
-tokio = { version = "1.54.2", features = ["macros", "sync", "time", "net", "rt", "process", "io-util"] }
+# `fs`: the static file server streams files (serve.rs); no new crate.
+tokio = { version = "1.54.2", features = ["macros", "sync", "time", "net", "rt", "process", "io-util", "fs"] }
 # Page text in the charset the page declares (fetch_url).
 encoding_rs = "0.8.44"
 keyring-core = "1.1.0"

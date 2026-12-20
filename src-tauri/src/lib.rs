@@ -11,6 +11,7 @@ mod devtools;
 mod preview;
 mod providers;
 mod recording;
+mod serve;
 mod web;
 mod workspace;
 
@@ -674,9 +675,12 @@ pub fn run() {
         .manage(commands::Processes::default())
         .manage(preview::Preview::default())
         .manage(recording::Recordings::default())
+        .manage(serve::Servers::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 preview::close(window.app_handle());
+                // The static file servers go with the window (and again on RunEvent::Exit).
+                window.app_handle().state::<serve::Servers>().stop_all();
             }
         })
         .setup(|app| {
@@ -742,6 +746,8 @@ pub fn run() {
                 preview::preview_pick,
                 preview::preview_state,
                 preview::find_dev_command,
+                serve::serve_folder,
+                serve::stop_serving,
                 recording::recording_start,
                 recording::recording_stop,
                 recording::recording_save_video,
@@ -769,6 +775,7 @@ pub fn run() {
                 // A recording still running is saved as it is.
                 recording::abort(app, recording::Reason::Closed);
                 app.state::<commands::Processes>().kill_all();
+                app.state::<serve::Servers>().stop_all();
             }
         });
 }
