@@ -3,12 +3,15 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Sparkles, X } from 'lucide-react'
 import { closeWhatsNew, compareVersions, RELEASES, showWhatsNewAfterUpdate, useWhatsNew } from '../lib/changelog'
 import { Markdown } from './Markdown'
+import { useCoverPreview } from '../lib/previewCover'
 import './whatsnew.css'
 
 /** The changelog: opens once after an update (new versions only) or from Settings (all of them). */
 export function WhatsNew() {
   const { open, since, upcoming } = useWhatsNew()
   const [all, setAll] = useState(false)
+  // The native preview sits above all HTML: hide it while this is up.
+  useCoverPreview(open, 300)
 
   // Mounted with the chat screen: right after an update, show what changed.
   useEffect(() => {

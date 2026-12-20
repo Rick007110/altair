@@ -777,6 +777,7 @@ pub fn run() {
                 project::open_instructions,
                 project::create_instructions,
                 export::export_markdown,
+                export::save_download,
                 commands::run_command,
                 commands::cancel_command,
                 commands::command_output,

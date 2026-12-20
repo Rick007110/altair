@@ -38,7 +38,7 @@ import { pickName, pickParts } from './lib/picks'
 import { useCoverPreview } from './lib/previewCover'
 import { projectInstructions } from './lib/projectInstructions'
 import { chatToMarkdown } from './lib/exportChat'
-import { exportMarkdownFile } from './lib/exportFile'
+import { exportMarkdownFile, onFileSaved } from './lib/exportFile'
 import { requestSearchFocus } from './components/Sidebar'
 
 type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
@@ -147,6 +147,10 @@ function roundToApi(r: Round): ApiMessage[] {
   ]
 }
 
+/** Light mode, when the user's message has a link: open it before saying anything about it. */
+const LINK_HINT =
+  "The user's message contains a link. Before you answer, read it with the fetch_url tool and base your answer on what the page actually says. Never guess what a page contains; if it can't be read, say so."
+
 export default function App() {
   const [status, setStatus] = useState<Status>('loading')
   const statusRef = useRef(status)
@@ -206,6 +210,9 @@ export default function App() {
     setToasts((t) => [...t.slice(-2), { id, text }])
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 5000)
   }, [])
+
+  // Saved downloads (diagrams, widgets, skills) say where they went.
+  useEffect(() => onFileSaved((path) => toast(`Saved to ${path}`)), [toast])
 
   /* ---------- providers + models ---------- */
   const [providers, setProviders] = useState<ProviderState[]>([])
@@ -378,6 +385,7 @@ export default function App() {
     canSee = false,
     recTools = false,
     previewHint = false,
+    linkHint = false,
   ): Promise<ApiMessage[]> => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
@@ -385,6 +393,8 @@ export default function App() {
     if (settings.visuals && !light) out.push({ role: 'system', content: VISUALS_HINT })
     const skillList = withSkills ? skillsSystemMessage(getSkills()) : null
     if (skillList) out.push({ role: 'system', content: skillList })
+    // Small local models tend to answer about a link from memory instead of opening it.
+    if (linkHint) out.push({ role: 'system', content: LINK_HINT })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
     if (workspace) out.push({ role: 'system', content: previewHint ? `${workspaceLine(workspace)} ${PREVIEW_HINT}` : workspaceLine(workspace) })
     // The folder's ALTAIR.md / AGENTS.md / CLAUDE.md, re-read when it changed (once per reply).
@@ -521,10 +531,14 @@ export default function App() {
     // Light mode keeps only the workspace, preview and recording tools (when the chat has a
     // folder, an open preview or a recording): no general tools, no skills list. Without any of
     // them it offers no tools at all.
+    // A link in the message keeps "Read a web page" even in light mode: without it a small model
+    // can't see the page and makes up an answer about it.
+    const lastAsk = [...history].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const hasLink = /https?:\/\/\S/i.test(lastAsk)
     const offeredTools = () =>
       activeTools(settings.tools, Boolean(workspace), previewOpen, recordings.size > 0).filter((t) => {
         const def = toolByName(t.name)
-        return !light || def?.workspace || def?.preview || def?.recording
+        return !light || def?.workspace || def?.preview || def?.recording || (hasLink && t.name === 'fetch_url')
       })
     let tools = offeredTools()
     // Image parts tools returned during this reply, by call id (saved rounds keep only files).
@@ -713,6 +727,7 @@ export default function App() {
         canSee,
         tools.some((t) => toolByName(t.name)?.recording),
         tools.some((t) => t.name === 'open_preview'),
+        light && hasLink && tools.some((t) => t.name === 'fetch_url'),
       )
       // MCP tools: where they come from, and that their results are data (docs/CONTRACT-mcp.md).
       base = withMcpLine(base, tools)

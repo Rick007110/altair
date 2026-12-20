@@ -1,5 +1,6 @@
-//! Saving a chat as Markdown. The webview never names a path: Rust shows the save dialog and
-//! writes only to the file the user picked there.
+//! Saving a chat as Markdown, and files the chat offers for download (diagrams, widgets, skills).
+//! The webview never names a path: Rust shows the save dialog and writes only to the file the
+//! user picked there.
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,11 @@ pub(crate) fn file_stem(title: &str) -> String {
 /// The path the dialog returned, checked: absolute, a file name Windows accepts, not a folder.
 /// Without an extension it gets `.md`.
 pub(crate) fn export_target(picked: &Path) -> ApiResult<PathBuf> {
+    save_target(picked, "md")
+}
+
+/// [`export_target`] with the extension to add when the picked name has none.
+pub(crate) fn save_target(picked: &Path, default_ext: &str) -> ApiResult<PathBuf> {
     if !picked.is_absolute() {
         return Err(api_err(400, "The save dialog returned a relative path."));
     }
@@ -34,8 +40,8 @@ pub(crate) fn export_target(picked: &Path) -> ApiResult<PathBuf> {
         return Err(api_err(400, format!("{name} isn't a file name Altair can write.")));
     }
     let mut target = picked.to_path_buf();
-    if target.extension().is_none() {
-        target.set_extension("md");
+    if target.extension().is_none() && !default_ext.is_empty() {
+        target.set_extension(default_ext);
     }
     if target.is_dir() {
         return Err(api_err(400, format!("{} is a folder.", target.display())));
@@ -77,6 +83,62 @@ pub async fn export_markdown(app: AppHandle, title: String, text: String) -> Api
     .await
 }
 
+/// A download larger than this is refused (diagrams, widgets and skills are far smaller).
+const MAX_DOWNLOAD: usize = 32 * 1024 * 1024;
+
+/// What the file dialog filters on, from the suggested name's extension.
+fn filter_for(ext: &str) -> (&'static str, &'static [&'static str]) {
+    match ext {
+        "svg" => ("SVG image", &["svg"]),
+        "png" => ("PNG image", &["png"]),
+        "html" | "htm" => ("Web page", &["html", "htm"]),
+        "md" => ("Markdown", &["md"]),
+        "json" => ("JSON", &["json"]),
+        "csv" => ("CSV", &["csv"]),
+        "txt" => ("Text", &["txt"]),
+        _ => ("All files", &["*"]),
+    }
+}
+
+/// The browser's download link does nothing in Altair's window, so downloads come here: the save
+/// dialog opens in Downloads with `name` filled in, and `data` (base64) is written to the file the
+/// user picks. Resolves with the path written, or `None` when cancelled.
+#[tauri::command]
+pub async fn save_download(app: AppHandle, name: String, data: String) -> ApiResult<Option<String>> {
+    use base64::Engine as _;
+    if data.len() > MAX_DOWNLOAD / 3 * 4 + 4 {
+        return Err(api_err(413, "This file is too large to save."));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| api_err(400, format!("The file data isn't valid: {e}")))?;
+    let suggested = Path::new(&name);
+    let ext = suggested.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let stem = file_stem(&suggested.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let file_name = if ext.is_empty() { stem } else { format!("{stem}.{ext}") };
+    let (label, exts) = filter_for(&ext);
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_title("Save file").set_file_name(&file_name).add_filter(label, exts);
+    if let Ok(dir) = app.path().download_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(main) = app.get_window("main") {
+        dialog = dialog.set_parent(&main);
+    }
+    dialog.save_file(move |file| {
+        let _ = tx.send(file);
+    });
+    let Some(file) = rx.await.ok().flatten() else { return Ok(None) };
+    let picked = file.into_path().map_err(|e| api_err(400, e.to_string()))?;
+    workspace::blocking(move || {
+        let target = save_target(&picked, &ext)?;
+        workspace::write_atomic(&target, &bytes).map_err(|e| api_err(500, format!("Couldn't write {}: {e}", target.display())))?;
+        Ok(Some(target.display().to_string()))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +168,10 @@ mod tests {
         let refused = export_target(&sub);
         std::fs::remove_dir_all(&sub).unwrap();
         assert_eq!(refused.unwrap_err().status, 400);
+        // A download keeps its own extension, or gets the suggested one.
+        assert_eq!(save_target(&dir.join("diagram"), "svg").unwrap(), dir.join("diagram.svg"));
+        assert_eq!(save_target(&dir.join("widget.htm"), "html").unwrap(), dir.join("widget.htm"));
+        assert_eq!(filter_for("png").1, &["png"]);
         // A missing folder is refused.
         assert_eq!(export_target(&dir.join("no-such-folder-altair").join("a.md")).unwrap_err().status, 404);
     }

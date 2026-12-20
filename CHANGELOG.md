@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 — 2026-12-20
+
+- **New Settings**: a window with categories (Assistant, Appearance, Providers, Tools, Workspace, Preview, MCP servers, Updates, Data) instead of one long list. Settings reopens on the page you left.
+- Tools are now tiles you click to turn on or off, grouped where they're used.
+- **Links work with local models**: in light mode, a message with a link keeps "Read a web page", and the model is told to read the page before answering instead of guessing.
+- **Download buttons work**: diagrams (SVG and PNG), charts, widgets (.html) and skills open a Save dialog in your Downloads folder, and Altair tells you where the file went.
+- The What's new window now shows above the preview.
+
 ## 0.6.1 — 2026-12-20
 
 - **The preview updates by itself** after the AI changes a file, and after Undo or Redo. CSS and HTML changes are swapped in place, so the page doesn't reload and keeps its scroll position and state; JavaScript changes reload the page. Sites with their own live reload (Vite, Next and the like) are left to update themselves.

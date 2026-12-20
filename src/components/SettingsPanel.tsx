@@ -1,7 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 import { autoReloadOn, setAutoReload } from '../lib/autoReload'
 import { AnimatePresence, motion } from 'motion/react'
-import { Clapperboard, Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
+import {
+  Blocks,
+  Check,
+  Database,
+  Feather,
+  FolderOpen,
+  MessageSquareText,
+  MonitorSmartphone,
+  Palette,
+  Plug,
+  RefreshCw,
+  Shapes,
+  ShieldCheck,
+  Sparkles,
+  Thermometer,
+  Trash,
+  TriangleAlert,
+  Wrench,
+  X,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
@@ -15,6 +36,7 @@ import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
 import { CheckpointUsage } from './Changes'
 import './workspace.css'
+import './settings.css'
 
 interface Props {
   settings: Settings
@@ -30,41 +52,35 @@ interface Props {
   toast: (text: string) => void
 }
 
-export function SettingsPanel({
-  settings,
-  onChange,
-  onClose,
-  onClearAll,
-  chatCount,
-  providers,
-  models,
-  problems,
-  onProvidersChanged,
-  toast,
-}: Props) {
-  const [confirm, setConfirm] = useState(false)
-  /** Attachment files kept on this PC; null until known (or when Rust can't say). */
-  const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null)
-  /** Screen recordings kept on this PC; null until known. */
-  const [recUsage, setRecUsage] = useState<{ count: number; bytes: number } | null>(null)
-  const [usageEpoch, setUsageEpoch] = useState(0)
-  useEffect(() => {
-    let live = true
-    attachmentsUsage().then(
-      (u) => live && setUsage(u),
-      () => live && setUsage(null),
-    )
-    recordingsUsage().then(
-      (u) => live && setRecUsage(u),
-      () => live && setRecUsage(null),
-    )
-    return () => {
-      live = false
-    }
-  }, [chatCount, usageEpoch])
+type CategoryId = 'assistant' | 'appearance' | 'providers' | 'tools' | 'workspace' | 'preview' | 'mcp' | 'updates' | 'data'
+
+const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; blurb: string }[] = [
+  { id: 'assistant', label: 'Assistant', icon: MessageSquareText, blurb: 'Standing instructions, and how freely the AI answers.' },
+  { id: 'appearance', label: 'Appearance', icon: Palette, blurb: 'How Altair and the replies look.' },
+  { id: 'providers', label: 'Providers', icon: Plug, blurb: 'API keys and local model servers.' },
+  { id: 'tools', label: 'Tools', icon: Wrench, blurb: 'What the AI may use while it answers.' },
+  { id: 'workspace', label: 'Workspace', icon: FolderOpen, blurb: 'Files and commands in the chat’s folder.' },
+  { id: 'preview', label: 'Preview', icon: MonitorSmartphone, blurb: 'The live page next to the chat, and its recordings.' },
+  { id: 'mcp', label: 'MCP servers', icon: Blocks, blurb: 'Extra tools from MCP servers.' },
+  { id: 'updates', label: 'Updates', icon: RefreshCw, blurb: 'Your version of Altair and what changed.' },
+  { id: 'data', label: 'Data', icon: Database, blurb: 'What Altair keeps on this PC.' },
+]
+
+/** The page that was open last, so Settings reopens where you left it. */
+let lastCategory: CategoryId = 'assistant'
+
+export function SettingsPanel(props: Props) {
+  const { settings, onChange, onClose } = props
+  const [cat, setCat] = useState<CategoryId>(lastCategory)
+  const pick = (id: CategoryId) => {
+    lastCategory = id
+    setCat(id)
+  }
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v })
 
-  const panel = useRef<HTMLElement>(null)
+  const dialog = useRef<HTMLDivElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const tabs = useRef<(HTMLButtonElement | null)[]>([])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -72,10 +88,14 @@ export function SettingsPanel({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  useEffect(() => {
+    body.current?.scrollTo({ top: 0 })
+  }, [cat])
+
   // Keep Tab inside the dialog.
   const trapFocus = (e: React.KeyboardEvent) => {
-    if (e.key !== 'Tab' || !panel.current) return
-    const items = panel.current.querySelectorAll<HTMLElement>('button:not(:disabled), textarea, input:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')
+    if (e.key !== 'Tab' || !dialog.current) return
+    const items = dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), textarea, input:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')
     if (!items.length) return
     const first = items[0]
     const last = items[items.length - 1]
@@ -88,186 +108,253 @@ export function SettingsPanel({
     }
   }
 
-  const pct = (settings.temperature / 2) * 100
-  // Claude ignores temperature; it gets an effort level instead.
-  const claude = isClaudeModel(settings.model)
+  // Arrow keys move through the categories, like any tab list.
+  const onNavKey = (e: React.KeyboardEvent) => {
+    const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0
+    const jump = e.key === 'Home' ? 0 : e.key === 'End' ? CATEGORIES.length - 1 : -1
+    if (!step && jump < 0) return
+    e.preventDefault()
+    const i = CATEGORIES.findIndex((c) => c.id === cat)
+    const next = jump >= 0 ? jump : (i + step + CATEGORIES.length) % CATEGORIES.length
+    pick(CATEGORIES[next].id)
+    tabs.current[next]?.focus()
+  }
+
+  const current = CATEGORIES.find((c) => c.id === cat)!
+  const toolsOff = !settings.tools.enabled
 
   return (
     <>
-      <motion.div className="scrim" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
-      <motion.aside
-        className="panel"
-        ref={panel}
+      <motion.div className="scrim settings-scrim" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+      <motion.div
+        className="settings"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         onKeyDown={trapFocus}
-        initial={{ x: '105%' }}
-        animate={{ x: 0 }}
-        exit={{ x: '105%' }}
-        transition={{ type: 'spring', stiffness: 320, damping: 34 }}
+        initial={{ opacity: 0, scale: 0.96, y: 18, filter: 'blur(8px)' }}
+        animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+        exit={{ opacity: 0, scale: 0.97, y: 12, filter: 'blur(6px)' }}
+        transition={{ type: 'spring', stiffness: 340, damping: 32 }}
       >
-        <div className="panel__head">
+        <nav className="settings__nav">
           <h2>Settings</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus>
-            <X size={18} />
-          </button>
-        </div>
+          <div className="settings__tabs" role="tablist" aria-orientation="vertical" aria-label="Categories" onKeyDown={onNavKey}>
+            {CATEGORIES.map((c, i) => {
+              const on = c.id === cat
+              return (
+                <button
+                  key={c.id}
+                  ref={(el) => {
+                    tabs.current[i] = el
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`set-tab-${c.id}`}
+                  aria-selected={on}
+                  aria-controls="set-page"
+                  tabIndex={on ? 0 : -1}
+                  className={`settings__tab ${on ? 'is-on' : ''}`}
+                  onClick={() => pick(c.id)}
+                >
+                  {on && <motion.span layoutId="settings-tab-glow" className="settings__tab-glow" transition={{ type: 'spring', stiffness: 520, damping: 40 }} />}
+                  <c.icon size={16} aria-hidden />
+                  <span>{c.label}</span>
+                  {toolsOff && (c.id === 'workspace' || c.id === 'preview') && <i className="settings__tab-dot" title="Tools are off" />}
+                </button>
+              )
+            })}
+          </div>
+        </nav>
 
-        <motion.div
-          className="panel__body"
-          initial="hidden"
-          animate="show"
-          variants={{ show: { transition: { staggerChildren: 0.06, delayChildren: 0.1 } } }}
-        >
-          <Section>
-            <label className="field-label" htmlFor="sys">
-              System prompt
-            </label>
-            <p className="field-help">Give the assistant a personality or standing instructions.</p>
-            <textarea
-              id="sys"
-              className="field"
-              rows={6}
-              value={settings.systemPrompt}
-              placeholder="e.g. You are a helpful assistant who keeps answers short and has a sense of humor."
-              onChange={(e) => set('systemPrompt', e.target.value)}
-            />
-          </Section>
-
-          <Section>
-            {/* Temperature and Effort trade places when the model's provider changes. */}
-            <AnimatePresence initial={false}>
-              {claude ? (
-                <motion.div key="effort" className="swap" {...swap}>
-                  <EffortControl value={settings.effort} onChange={(v) => set('effort', v)} />
-                </motion.div>
-              ) : (
-                <motion.div key="temp" className="swap" {...swap}>
-                  <div className="field-row">
-                    <label className="field-label" htmlFor="temp">
-                      <Thermometer size={15} /> Temperature
-                    </label>
-                    <motion.span key={settings.temperature} className="temp-val" initial={{ scale: 1.3, color: '#7cdcff' }} animate={{ scale: 1, color: '#eaf0fa' }}>
-                      {settings.temperature.toFixed(1)}
-                    </motion.span>
-                  </div>
-                  <p className="field-help">Low = precise and predictable. High = creative and wild.</p>
-                  <input
-                    id="temp"
-                    type="range"
-                    className="range"
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    value={settings.temperature}
-                    style={{ '--pct': `${pct}%` } as React.CSSProperties}
-                    onChange={(e) => set('temperature', Number(e.target.value))}
-                  />
-                  <div className="range-labels">
-                    <span>Precise</span>
-                    <span>Balanced</span>
-                    <span>Chaos</span>
-                  </div>
-                </motion.div>
-              )}
+        <div className="settings__main">
+          <header className="settings__head">
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.div
+                key={cat}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <h3>{current.label}</h3>
+                <p>{current.blurb}</p>
+              </motion.div>
             </AnimatePresence>
-          </Section>
-
-          <Section>
-            <div className="field-row">
-              <div>
-                <div className="field-label">
-                  <Sparkles size={15} /> Background effects
-                </div>
-                <p className="field-help">Aurora, spotlight and grain. Off = calmer and lighter on the battery.</p>
-              </div>
-              <Switch on={settings.effects} label="Background effects" onToggle={() => set('effects', !settings.effects)} />
-            </div>
-          </Section>
-
-          <Section>
-            <div className="field-row">
-              <div>
-                <div className="field-label">
-                  <Shapes size={15} /> Diagrams, charts and widgets
-                </div>
-                <p className="field-help">Let replies draw diagrams, charts and small interactive widgets.</p>
-              </div>
-              <Switch on={settings.visuals} label="Diagrams, charts and widgets" onToggle={() => set('visuals', !settings.visuals)} />
-            </div>
-          </Section>
-
-          <Section>
-            <ToolsSection value={settings.tools} onChange={(tools) => set('tools', tools)} />
-          </Section>
-
-          <Section>
-            <McpSettings toast={toast} />
-          </Section>
-
-          <Section>
-            <div className="field-row">
-              <div>
-                <div className="field-label">
-                  <Feather size={15} /> Light mode for local models
-                </div>
-                <p className="field-help">Leaves out diagrams and the general tools for models on your own PC, so the first word comes much sooner. File tools still work when a chat has a folder.</p>
-              </div>
-              <Switch on={settings.localLight} label="Light mode for local models" onToggle={() => set('localLight', !settings.localLight)} />
-            </div>
-          </Section>
-
-          <Section>
-            <div className="field-label">
-              <Plug size={15} /> Providers
-            </div>
-            <p className="field-help">
-              Keys are checked with the provider, then stored in Windows Credential Manager on this PC.
-            </p>
-            <ProvidersSection providers={providers} models={models} problems={problems} onChanged={onProvidersChanged} toast={toast} />
-          </Section>
-
-          <Section>
-            <UpdatesRow />
-          </Section>
-
-          <Section>
-            <div className="field-label">Data</div>
-            <p className="field-help">
-              {chatCount} {chatCount === 1 ? 'conversation' : 'conversations'} saved on this PC
-              {usage && usage.count > 0 ? (
-                <>
-                  , with {usage.count} {usage.count === 1 ? 'attachment' : 'attachments'} ({formatBytes(usage.bytes)})
-                </>
-              ) : null}
-              {recUsage && recUsage.count > 0 ? (
-                <>
-                  {usage && usage.count > 0 ? ' and ' : ', with '}
-                  {recUsage.count} screen {recUsage.count === 1 ? 'recording' : 'recordings'} ({formatBytes(recUsage.bytes)})
-                </>
-              ) : null}
-              .
-            </p>
-            <CheckpointUsage epoch={chatCount * 1000 + usageEpoch} />
-            <button
-              className={`danger-btn ${confirm ? 'danger-btn--confirm' : ''}`}
-              disabled={chatCount === 0}
-              onClick={() => {
-                if (!confirm) return setConfirm(true)
-                onClearAll()
-                setConfirm(false)
-                // The files are deleted in the background; look again once that's had a moment.
-                window.setTimeout(() => setUsageEpoch((n) => n + 1), 600)
-              }}
-              onMouseLeave={() => setConfirm(false)}
-            >
-              <Trash size={15} />
-              {confirm ? 'Click again to delete everything' : 'Delete all conversations'}
+            <button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus>
+              <X size={18} />
             </button>
-          </Section>
-        </motion.div>
-      </motion.aside>
+          </header>
+
+          <div className="settings__body" ref={body} id="set-page" role="tabpanel" aria-labelledby={`set-tab-${cat}`}>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={cat}
+                className="settings__page"
+                initial="hidden"
+                animate="show"
+                exit={{ opacity: 0, x: -10, transition: { duration: 0.12 } }}
+                variants={{ show: { transition: { staggerChildren: 0.05 } } }}
+              >
+                {cat === 'assistant' && <AssistantPage settings={settings} set={set} />}
+                {cat === 'appearance' && (
+                  <Card>
+                    <Row icon={Sparkles} title="Background effects" help="Aurora, spotlight and grain. Off is calmer and lighter on the battery.">
+                      <Switch on={settings.effects} label="Background effects" onToggle={() => set('effects', !settings.effects)} />
+                    </Row>
+                    <Row icon={Shapes} title="Diagrams, charts and widgets" help="Let replies draw diagrams, charts and small interactive widgets.">
+                      <Switch on={settings.visuals} label="Diagrams, charts and widgets" onToggle={() => set('visuals', !settings.visuals)} />
+                    </Row>
+                  </Card>
+                )}
+                {cat === 'providers' && (
+                  <>
+                    <Card>
+                      <Row
+                        icon={Feather}
+                        title="Light mode for local models"
+                        help="Leaves out diagrams and the general tools for models on your own PC, so the first word comes much sooner. File tools still work when a chat has a folder."
+                      >
+                        <Switch on={settings.localLight} label="Light mode for local models" onToggle={() => set('localLight', !settings.localLight)} />
+                      </Row>
+                    </Card>
+                    <Card>
+                      <p className="field-help settings__note">Keys are checked with the provider, then stored in Windows Credential Manager on this PC.</p>
+                      <ProvidersSection
+                        providers={props.providers}
+                        models={props.models}
+                        problems={props.problems}
+                        onChanged={props.onProvidersChanged}
+                        toast={props.toast}
+                      />
+                    </Card>
+                  </>
+                )}
+                {cat === 'tools' && <ToolsPage value={settings.tools} onChange={(t) => set('tools', t)} />}
+                {cat === 'workspace' && <WorkspacePage value={settings.tools} onChange={(t) => set('tools', t)} />}
+                {cat === 'preview' && <PreviewPage value={settings.tools} onChange={(t) => set('tools', t)} />}
+                {cat === 'mcp' && (
+                  <Card>
+                    <McpSettings toast={props.toast} />
+                  </Card>
+                )}
+                {cat === 'updates' && (
+                  <Card>
+                    <UpdatesRow />
+                  </Card>
+                )}
+                {cat === 'data' && <DataPage chatCount={props.chatCount} onClearAll={props.onClearAll} />}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </div>
+      </motion.div>
+    </>
+  )
+}
+
+/* ---------- Building blocks ---------- */
+
+const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 320, damping: 30 } } } as const
+
+/** A group of settings on one surface. */
+function Card({ title, help, children }: { title?: string; help?: string; children: React.ReactNode }) {
+  return (
+    <motion.section className="set-card" variants={item}>
+      {title && <h4 className="set-card__title">{title}</h4>}
+      {help && <p className="field-help set-card__help">{help}</p>}
+      {children}
+    </motion.section>
+  )
+}
+
+/** One setting: icon, name and help on the left, its control on the right. */
+function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: string; help?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="set-row">
+      {Icon && (
+        <span className="set-row__icon" aria-hidden>
+          <Icon size={16} />
+        </span>
+      )}
+      <div className="set-row__text">
+        <div className="set-row__title">{title}</div>
+        {help && <p className="set-row__help">{help}</p>}
+      </div>
+      <div className="set-row__control">{children}</div>
+    </div>
+  )
+}
+
+function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
+  return (
+    <button className={`switch ${on ? 'switch--on' : ''} ${small ? 'switch--sm' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle}>
+      <motion.span layout className="switch__knob" transition={{ type: 'spring', stiffness: 700, damping: 30 }} />
+    </button>
+  )
+}
+
+/* ---------- Assistant ---------- */
+
+function AssistantPage({ settings, set }: { settings: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
+  const pct = (settings.temperature / 2) * 100
+  // Claude ignores temperature; it gets an effort level instead.
+  const claude = isClaudeModel(settings.model)
+  return (
+    <>
+      <Card>
+        <label className="field-label" htmlFor="sys">
+          System prompt
+        </label>
+        <p className="field-help">Give the assistant a personality or standing instructions.</p>
+        <textarea
+          id="sys"
+          className="field"
+          rows={7}
+          value={settings.systemPrompt}
+          placeholder="e.g. You are a helpful assistant who keeps answers short and has a sense of humor."
+          onChange={(e) => set('systemPrompt', e.target.value)}
+        />
+      </Card>
+      <Card>
+        {/* Temperature and Effort trade places when the model's provider changes. */}
+        <AnimatePresence initial={false}>
+          {claude ? (
+            <motion.div key="effort" className="swap" {...swap}>
+              <EffortControl value={settings.effort} onChange={(v) => set('effort', v)} />
+            </motion.div>
+          ) : (
+            <motion.div key="temp" className="swap" {...swap}>
+              <div className="field-row">
+                <label className="field-label" htmlFor="temp">
+                  <Thermometer size={15} /> Temperature
+                </label>
+                <motion.span key={settings.temperature} className="temp-val" initial={{ scale: 1.3, color: '#7cdcff' }} animate={{ scale: 1, color: '#eaf0fa' }}>
+                  {settings.temperature.toFixed(1)}
+                </motion.span>
+              </div>
+              <p className="field-help">Low = precise and predictable. High = creative and wild.</p>
+              <input
+                id="temp"
+                type="range"
+                className="range"
+                min={0}
+                max={2}
+                step={0.1}
+                value={settings.temperature}
+                style={{ '--pct': `${pct}%` } as React.CSSProperties}
+                onChange={(e) => set('temperature', Number(e.target.value))}
+              />
+              <div className="range-labels">
+                <span>Precise</span>
+                <span>Balanced</span>
+                <span>Chaos</span>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </Card>
     </>
   )
 }
@@ -280,145 +367,164 @@ const swap = {
   transition: { type: 'spring', stiffness: 260, damping: 32 },
 } as const
 
-function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
-  return (
-    <button className={`switch ${on ? 'switch--on' : ''} ${small ? 'switch--sm' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle}>
-      <motion.span layout className="switch__knob" transition={{ type: 'spring', stiffness: 700, damping: 30 }} />
-    </button>
-  )
-}
+/* ---------- Tools ---------- */
 
-/** Reload the preview after the AI (or Undo/Redo) changes files. */
-function AutoReload() {
-  const [on, setOn] = useState(autoReloadOn)
-  return (
-    <div className="file-mode auto-reload">
-      <div className="auto-reload__text">
-        <div className="field-label">Update the preview after changes</div>
-        <p className="field-help">When the AI edits a file, or you undo or redo, the page updates: CSS and HTML changes in place, without a reload; JavaScript with a reload. Sites with live reload update by themselves.</p>
-      </div>
-      <Switch
-        on={on}
-        label="Update the preview after changes"
-        onToggle={() => {
-          setAutoReload(!on)
-          setOn(!on)
-        }}
-      />
-    </div>
-  )
-}
-
-/** Master switch plus one switch per tool; the list folds away when tools are off. */
-function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange: (t: Settings['tools']) => void }) {
-  const toggle = (name: string) =>
-    onChange({ ...value, off: value.off.includes(name) ? value.off.filter((n) => n !== name) : [...value.off, name] })
-  const count = TOOLS.filter((t) => !value.off.includes(t.name)).length
-
-  return (
-    <>
-      <div className="field-row">
-        <div>
-          <div className="field-label">
-            <Wrench size={15} /> Let the AI use tools
-          </div>
-          <p className="field-help">
-            {value.enabled
-              ? `It can call ${count === TOOLS.length ? 'these' : `${count} of these`} while it answers, and shows you each call.`
-              : 'Off: the AI answers from what it knows, without checking anything.'}
-          </p>
-        </div>
-        <Switch on={value.enabled} label="Let the AI use tools" onToggle={() => onChange({ ...value, enabled: !value.enabled })} />
-      </div>
-
-      <AnimatePresence initial={false}>
-        {value.enabled && (
-          <motion.div key="tools" className="swap" {...swap}>
-            <ul className="tool-opts">
-              {GENERAL.map((t, i) => (
-                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={i} onToggle={() => toggle(t.name)} />
-              ))}
-            </ul>
-            {!value.off.includes('web_search') && <SearchKeyRow />}
-
-            <div className="tool-group">
-              <FolderOpen size={13} aria-hidden />
-              <span>In your workspace folder</span>
-            </div>
-            <p className="field-help tool-group__help">Offered when the chat has a folder (pick one above the message box).</p>
-            <ul className="tool-opts tool-opts--ws">
-              {IN_WORKSPACE.map((t, i) => (
-                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + i} onToggle={() => toggle(t.name)} />
-              ))}
-            </ul>
-
-            <FileMode auto={!value.askWrites} onChange={(auto) => onChange({ ...value, askWrites: !auto })} />
-
-            <div className="tool-group">
-              <MonitorSmartphone size={13} aria-hidden />
-              <span>In the preview</span>
-            </div>
-            <p className="field-help tool-group__help">Offered while the chat’s preview is open (Preview in the top bar). They never ask: they only act inside the local page.</p>
-            <ul className="tool-opts tool-opts--ws">
-              {IN_PREVIEW.map((t, i) => (
-                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + IN_WORKSPACE.length + i} onToggle={() => toggle(t.name)} />
-              ))}
-            </ul>
-
-            <AutoReload />
-
-            <div className="tool-group">
-              <Clapperboard size={13} aria-hidden />
-              <span>In screen recordings</span>
-            </div>
-            <p className="field-help tool-group__help">Offered when the chat has a recording of the preview (the red dot in the preview’s toolbar).</p>
-            <ul className="tool-opts tool-opts--ws">
-              {IN_RECORDINGS.map((t, i) => (
-                <ToolOpt
-                  key={t.name}
-                  tool={t}
-                  on={!value.off.includes(t.name)}
-                  index={GENERAL.length + IN_WORKSPACE.length + IN_PREVIEW.length + i}
-                  onToggle={() => toggle(t.name)}
-                />
-              ))}
-            </ul>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </>
-  )
-}
+type ToolsValue = Settings['tools']
+type ToolsProps = { value: ToolsValue; onChange: (t: ToolsValue) => void }
 
 const GENERAL = TOOLS.filter((t) => !t.workspace && !t.preview && !t.recording)
 const IN_WORKSPACE = TOOLS.filter((t) => t.workspace)
 const IN_PREVIEW = TOOLS.filter((t) => t.preview)
 const IN_RECORDINGS = TOOLS.filter((t) => t.recording)
 
-function ToolOpt({ tool: t, on, index, onToggle }: { tool: Tool; on: boolean; index: number; onToggle: () => void }) {
+const toggleTool = (value: ToolsValue, name: string): ToolsValue => ({
+  ...value,
+  off: value.off.includes(name) ? value.off.filter((n) => n !== name) : [...value.off, name],
+})
+
+function ToolsPage({ value, onChange }: ToolsProps) {
+  const count = TOOLS.filter((t) => !value.off.includes(t.name)).length
+  return (
+    <>
+      <Card>
+        <Row
+          icon={Wrench}
+          title="Let the AI use tools"
+          help={
+            value.enabled
+              ? `${count} of ${TOOLS.length} tools are on. The AI shows you each call it makes.`
+              : 'Off: the AI answers from what it knows, without checking anything.'
+          }
+        >
+          <Switch on={value.enabled} label="Let the AI use tools" onToggle={() => onChange({ ...value, enabled: !value.enabled })} />
+        </Row>
+      </Card>
+      <Card title="Always available" help="Click a tool to turn it on or off.">
+        <ToolTiles tools={GENERAL} value={value} onChange={onChange} />
+        {value.enabled && !value.off.includes('web_search') && (
+          <div className="set-card__extra">
+            <SearchKeyRow />
+          </div>
+        )}
+      </Card>
+    </>
+  )
+}
+
+function WorkspacePage({ value, onChange }: ToolsProps) {
+  return (
+    <>
+      <ToolsOffNote value={value} onChange={onChange} />
+      <Card>
+        <FileMode auto={!value.askWrites} onChange={(auto) => onChange({ ...value, askWrites: !auto })} />
+      </Card>
+      <Card title="Tools in the folder" help="Offered when the chat has a folder (pick one above the message box).">
+        <ToolTiles tools={IN_WORKSPACE} value={value} onChange={onChange} />
+      </Card>
+    </>
+  )
+}
+
+function PreviewPage({ value, onChange }: ToolsProps) {
+  const [reload, setReload] = useState(autoReloadOn)
+  return (
+    <>
+      <ToolsOffNote value={value} onChange={onChange} />
+      <Card>
+        <Row
+          icon={RefreshCw}
+          title="Update the preview after changes"
+          help="When the AI edits a file, or you undo or redo, the page updates: CSS and HTML in place without a reload, JavaScript with a reload. Sites with live reload update by themselves."
+        >
+          <Switch
+            on={reload}
+            label="Update the preview after changes"
+            onToggle={() => {
+              setAutoReload(!reload)
+              setReload(!reload)
+            }}
+          />
+        </Row>
+      </Card>
+      <Card title="Tools in the preview" help="Offered while the chat’s preview is open. They never ask: they only act inside the local page.">
+        <ToolTiles tools={IN_PREVIEW} value={value} onChange={onChange} />
+      </Card>
+      <Card title="Tools for recordings" help="Offered when the chat has a recording of the preview (the red dot in the preview’s toolbar).">
+        <ToolTiles tools={IN_RECORDINGS} value={value} onChange={onChange} />
+      </Card>
+    </>
+  )
+}
+
+/** Shown on the pages whose tools only work with the master switch on. */
+function ToolsOffNote({ value, onChange }: ToolsProps) {
+  return (
+    <AnimatePresence initial={false}>
+      {!value.enabled && (
+        <motion.div key="off" className="swap" {...swap}>
+          <div className="set-note">
+            <TriangleAlert size={15} aria-hidden />
+            <span>Tools are off, so the AI can’t use any of these.</span>
+            <button type="button" className="pill-btn" onClick={() => onChange({ ...value, enabled: true })}>
+              Turn tools on
+            </button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}
+
+/** Tools as tiles: click to turn one on or off. */
+function ToolTiles({ tools, value, onChange }: { tools: Tool[]; value: ToolsValue; onChange: (t: ToolsValue) => void }) {
+  return (
+    <ul className={`tool-tiles ${value.enabled ? '' : 'is-disabled'}`}>
+      {tools.map((t, i) => (
+        <ToolTile key={t.name} tool={t} on={!value.off.includes(t.name)} index={i} disabled={!value.enabled} onToggle={() => onChange(toggleTool(value, t.name))} />
+      ))}
+    </ul>
+  )
+}
+
+function ToolTile({ tool: t, on, index, disabled, onToggle }: { tool: Tool; on: boolean; index: number; disabled: boolean; onToggle: () => void }) {
   return (
     <motion.li
-      className={`tool-opt ${on ? 'tool-opt--on' : ''}`}
-      style={{ '--tone': t.tone } as React.CSSProperties}
-      initial={{ opacity: 0, x: 18, filter: 'blur(6px)' }}
-      animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-      exit={{ opacity: 0, x: -12, filter: 'blur(6px)' }}
-      transition={{ type: 'spring', stiffness: 380, damping: 30, delay: 0.05 + index * 0.04 }}
+      initial={{ opacity: 0, y: 8, filter: 'blur(4px)' }}
+      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+      transition={{ type: 'spring', stiffness: 380, damping: 30, delay: 0.04 + index * 0.025 }}
     >
-      <motion.span
-        className="tool-opt__icon"
-        initial={false}
-        animate={{ scale: on ? 1 : 0.88, rotate: on ? 0 : -12 }}
-        transition={{ type: 'spring', stiffness: 500, damping: 18 }}
-        aria-hidden
+      <motion.button
+        type="button"
+        className={`tool-tile ${on ? 'is-on' : ''}`}
+        style={{ '--tone': t.tone } as React.CSSProperties}
+        aria-pressed={on}
+        disabled={disabled}
+        onClick={onToggle}
+        whileTap={{ scale: 0.97 }}
       >
-        <t.icon size={15} strokeWidth={2.2} />
-      </motion.span>
-      <span className="tool-opt__text">
-        <span className="tool-opt__name">{t.title}</span>
-        <span className="tool-opt__blurb">{t.blurb}</span>
-      </span>
-      <Switch small on={on} label={t.title} onToggle={onToggle} />
+        <motion.span
+          className="tool-tile__icon"
+          initial={false}
+          animate={{ scale: on ? 1 : 0.88, rotate: on ? 0 : -12 }}
+          transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+          aria-hidden
+        >
+          <t.icon size={15} strokeWidth={2.2} />
+        </motion.span>
+        <span className="tool-tile__text">
+          <span className="tool-tile__name">{t.title}</span>
+          <span className="tool-tile__blurb">{t.blurb}</span>
+        </span>
+        <span className="tool-tile__check" aria-hidden>
+          <AnimatePresence initial={false}>
+            {on && (
+              <motion.span key="c" initial={{ scale: 0, rotate: -45 }} animate={{ scale: 1, rotate: 0 }} exit={{ scale: 0 }} transition={{ type: 'spring', stiffness: 600, damping: 22 }}>
+                <Check size={11} strokeWidth={3} />
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </span>
+      </motion.button>
     </motion.li>
   )
 }
@@ -439,7 +545,7 @@ function FileMode({ auto, onChange }: { auto: boolean; onChange: (auto: boolean)
     buttons.current[next ? 1 : 0]?.focus()
   }
   return (
-    <div className="file-mode">
+    <div className="file-mode set-file-mode">
       <div className="field-label" id="file-mode-label">
         File changes
       </div>
@@ -487,16 +593,7 @@ function FileMode({ auto, onChange }: { auto: boolean; onChange: (auto: boolean)
   )
 }
 
-function Section({ children }: { children: React.ReactNode }) {
-  return (
-    <motion.section
-      className="panel__section"
-      variants={{ hidden: { opacity: 0, x: 24 }, show: { opacity: 1, x: 0, transition: { type: 'spring', stiffness: 300, damping: 28 } } }}
-    >
-      {children}
-    </motion.section>
-  )
-}
+/* ---------- Updates ---------- */
 
 /** Version, "Check for updates", and the result. */
 function UpdatesRow() {
@@ -518,12 +615,10 @@ function UpdatesRow() {
                 : 'Altair checks for updates by itself, a few seconds after it starts.'
   return (
     <>
-      <div className="field-label">
-        <RefreshCw size={15} /> Updates
+      <div className="set-version">
+        <span className="set-version__num">Altair {version || '…'}</span>
+        <span className="field-help">{line}</span>
       </div>
-      <p className="field-help">
-        Altair {version || '…'} · {line}
-      </p>
       <div className="updates-actions">
         {state.kind === 'available' ? (
           <motion.button type="button" className="pill-btn pill-btn--on" onClick={() => void installUpdate()} whileTap={{ scale: 0.95 }}>
@@ -539,5 +634,74 @@ function UpdatesRow() {
         </motion.button>
       </div>
     </>
+  )
+}
+
+/* ---------- Data ---------- */
+
+function DataPage({ chatCount, onClearAll }: { chatCount: number; onClearAll: () => void }) {
+  const [confirm, setConfirm] = useState(false)
+  /** Attachment files kept on this PC; null until known (or when Rust can't say). */
+  const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null)
+  /** Screen recordings kept on this PC; null until known. */
+  const [recUsage, setRecUsage] = useState<{ count: number; bytes: number } | null>(null)
+  const [usageEpoch, setUsageEpoch] = useState(0)
+  useEffect(() => {
+    let live = true
+    attachmentsUsage().then(
+      (u) => live && setUsage(u),
+      () => live && setUsage(null),
+    )
+    recordingsUsage().then(
+      (u) => live && setRecUsage(u),
+      () => live && setRecUsage(null),
+    )
+    return () => {
+      live = false
+    }
+  }, [chatCount, usageEpoch])
+
+  return (
+    <>
+      <Card>
+        <div className="set-stats">
+          <Stat label={chatCount === 1 ? 'Conversation' : 'Conversations'} value={String(chatCount)} />
+          <Stat label={usage?.count === 1 ? 'Attachment' : 'Attachments'} value={usage ? String(usage.count) : '…'} sub={usage && usage.count > 0 ? formatBytes(usage.bytes) : undefined} />
+          <Stat
+            label={recUsage?.count === 1 ? 'Recording' : 'Recordings'}
+            value={recUsage ? String(recUsage.count) : '…'}
+            sub={recUsage && recUsage.count > 0 ? formatBytes(recUsage.bytes) : undefined}
+          />
+        </div>
+        <CheckpointUsage epoch={chatCount * 1000 + usageEpoch} />
+      </Card>
+      <Card title="Delete everything" help="Removes every conversation with its attachments, recordings and undo history. Files in your folders stay.">
+        <button
+          className={`danger-btn ${confirm ? 'danger-btn--confirm' : ''}`}
+          disabled={chatCount === 0}
+          onClick={() => {
+            if (!confirm) return setConfirm(true)
+            onClearAll()
+            setConfirm(false)
+            // The files are deleted in the background; look again once that's had a moment.
+            window.setTimeout(() => setUsageEpoch((n) => n + 1), 600)
+          }}
+          onMouseLeave={() => setConfirm(false)}
+        >
+          <Trash size={15} />
+          {confirm ? 'Click again to delete everything' : 'Delete all conversations'}
+        </button>
+      </Card>
+    </>
+  )
+}
+
+function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="set-stat">
+      <span className="set-stat__value">{value}</span>
+      <span className="set-stat__label">{label}</span>
+      {sub && <span className="set-stat__sub">{sub}</span>}
+    </div>
   )
 }

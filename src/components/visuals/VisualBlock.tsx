@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { AppWindow, ChartColumn, Code2, Download, Maximize2, TriangleAlert, Workflow, X } from 'lucide-react'
 import { CopyButton } from '../bits'
 import type { VisualDownload, VisualKind, VisualProps } from './types'
+import { saveFile } from '../../lib/exportFile'
 import './visual.css'
 
 /** Each renderer loads only when a reply first contains one (Mermaid alone is large). */
@@ -35,12 +36,7 @@ class Catch extends Component<{ onError: (m: string) => void; children: ReactNod
 
 async function save(d: VisualDownload) {
   const blob = typeof d.data === 'function' ? await d.data() : d.data
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = d.filename
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  await saveFile(d.filename, blob).catch((e) => console.error('Saving failed', e))
 }
 
 interface Props {

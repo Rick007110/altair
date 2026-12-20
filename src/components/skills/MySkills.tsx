@@ -123,8 +123,7 @@ function SkillCard({
         onEdit={() => onEdit(skill)}
         onView={() => onPreview({ kind: 'skill', skill })}
         onDownload={() => {
-          downloadText(`${skill.name}-SKILL.md`, toSkillMd(skill))
-          say(`Downloaded ${skill.name}-SKILL.md`)
+          void downloadText(`${skill.name}-SKILL.md`, toSkillMd(skill)).then((path) => path && say(`Saved ${skill.name}-SKILL.md`))
         }}
         onDelete={() => onRemove(skill)}
       />

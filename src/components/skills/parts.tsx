@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
+import { saveFile } from '../../lib/exportFile'
 import type { LucideIcon } from 'lucide-react'
 
 /** On/off switch, the same look as in Settings. */
@@ -77,12 +78,8 @@ export const blurIn = {
 
 /** Saves text as a file. */
 export function downloadText(filename: string, text: string, type = 'text/markdown') {
-  const url = URL.createObjectURL(new Blob([text], { type }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return saveFile(filename, text, `${type};charset=utf-8`).catch((e) => {
+    console.error('Saving failed', e)
+    return null
+  })
 }

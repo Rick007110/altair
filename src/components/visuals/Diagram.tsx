@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, motion } from 'motion/react'
 import { ImageDown, Minus, Plus, Scan } from 'lucide-react'
 import type { VisualProps } from './types'
+import { saveFile } from '../../lib/exportFile'
 import './diagram.css'
 
 /* ---------- Mermaid, loaded on first use ---------- */
@@ -348,12 +349,7 @@ async function toPng(d: Drawn): Promise<Blob> {
 }
 
 function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  return saveFile(filename, blob).catch((e) => console.error('Saving failed', e))
 }
 
 /* ---------- Pan and zoom (enlarged view) ---------- */
