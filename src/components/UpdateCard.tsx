@@ -1,14 +1,11 @@
-import { useEffect } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Download, X } from 'lucide-react'
-import { dismissUpdate, installUpdate, startUpdateChecks, useUpdates } from '../lib/updates'
+import { dismissUpdate, installUpdate, useUpdates } from '../lib/updates'
 import { Orb } from './Orb'
 
 /** "A new Altair is here": slides in when a release is out, shows the download, then restarts. */
 export function UpdateCard() {
   const { state, version, dismissed } = useUpdates()
-
-  useEffect(() => startUpdateChecks(), [])
 
   const busy = state.kind === 'downloading' || state.kind === 'installing'
   const show = (state.kind === 'available' && dismissed !== state.version) || busy

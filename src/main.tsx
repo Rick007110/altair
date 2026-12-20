@@ -6,9 +6,14 @@ import '@fontsource-variable/jetbrains-mono'
 import './styles.css'
 import App from './App'
 import { IS_APP } from './lib/api'
+import { startUpdateChecks } from './lib/updates'
 
 // Let the Windows 11 Mica backdrop show through.
-if (IS_APP) document.documentElement.classList.add('is-app')
+if (IS_APP) {
+  document.documentElement.classList.add('is-app')
+  // Look for new versions from the start, whatever screen is showing.
+  startUpdateChecks()
+}
 
 /** Altair is a Windows app; the Vite dev server only exists to feed its window. */
 function NotInApp() {

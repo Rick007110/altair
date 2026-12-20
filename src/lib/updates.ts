@@ -5,7 +5,7 @@ import { relaunch } from '@tauri-apps/plugin-process'
 
 /*
  * Auto-update from GitHub Releases (tauri.conf.json → plugins.updater). The app checks once
- * shortly after start and then every few hours; Settings can check by hand. Updates are signed:
+ * shortly after start, every 30 minutes and on coming back to the window; Settings can check by hand. Updates are signed:
  * the plugin refuses anything not signed with Altair's own key.
  */
 
@@ -35,17 +35,25 @@ void getVersion().then((v) => {
   listeners.forEach((l) => l())
 })
 
+/** When the last check reached GitHub (ms), and how long to wait before retrying a failed one. */
+let lastChecked = 0
+let retryDelay = RETRY_MIN()
+
 /** Looks for a newer release. `quiet`: a failure leaves the state alone (background checks). */
-export async function checkForUpdate(quiet = false) {
-  if (state.kind === 'checking' || state.kind === 'downloading' || state.kind === 'installing') return
+export async function checkForUpdate(quiet = false): Promise<boolean> {
+  if (state.kind === 'checking' || state.kind === 'downloading' || state.kind === 'installing') return true
   const before = state
   set({ kind: 'checking' })
   try {
     const update = await check({ timeout: 20_000 })
     pending = update
+    lastChecked = Date.now()
+    retryDelay = RETRY_MIN()
     set(update ? { kind: 'available', version: update.version, notes: update.body?.trim() || undefined } : { kind: 'current' })
+    return true
   } catch (e) {
     set(quiet ? before : { kind: 'error', message: messageOf(e) })
+    return false
   }
 }
 
@@ -97,11 +105,46 @@ const getSnapshot = () => {
 
 export const useUpdates = () => useSyncExternalStore(subscribe, getSnapshot)
 
+function RETRY_MIN() {
+  return 2 * 60 * 1000
+}
+/** How often Altair looks while it's open. */
+const EVERY = 30 * 60 * 1000
+/** Coming back to the window (or online again) checks if the last check is older than this. */
+const STALE = 10 * 60 * 1000
+
 let started = false
-/** Background checks: once a few seconds after start, then every 6 hours. */
+let timer: number | undefined
+
+/** Background check; on failure it retries sooner (2 min, doubling up to 30), then keeps the rhythm. */
+async function backgroundCheck() {
+  window.clearTimeout(timer)
+  // Nothing to look for once an update is found (until it's installed and Altair restarts).
+  if (state.kind === 'available' || state.kind === 'downloading' || state.kind === 'installing') return
+  const ok = await checkForUpdate(true)
+  if (ok) timer = window.setTimeout(backgroundCheck, EVERY)
+  else {
+    timer = window.setTimeout(backgroundCheck, retryDelay)
+    retryDelay = Math.min(retryDelay * 2, EVERY)
+  }
+}
+
+const checkIfStale = () => {
+  if (document.visibilityState === 'visible' && Date.now() - lastChecked > STALE) void backgroundCheck()
+}
+
+/**
+ * Background checks: a few seconds after start, every 30 minutes while open, and whenever the
+ * window comes back into view or the PC is online again after the last check got old.
+ */
 export function startUpdateChecks() {
   if (started) return
   started = true
-  window.setTimeout(() => void checkForUpdate(true), 5_000)
-  window.setInterval(() => void checkForUpdate(true), 6 * 60 * 60 * 1000)
+  timer = window.setTimeout(backgroundCheck, 5_000)
+  window.addEventListener('focus', checkIfStale)
+  document.addEventListener('visibilitychange', checkIfStale)
+  window.addEventListener('online', () => {
+    lastChecked = 0
+    checkIfStale()
+  })
 }
