@@ -1,4 +1,4 @@
-import { Channel, invoke } from '@tauri-apps/api/core'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import type { Effort, ModelInfo, ProviderProblem, ProviderState, Stats } from './types'
 import { isClaudeModel } from './providers'
 
@@ -87,15 +87,22 @@ export async function openExternal(url: string) {
 
 export interface Transcript {
   text: string
-  segments?: { text: string; no_speech_prob?: number; avg_logprob?: number }[]
+  /** `start`/`end` in seconds; present with `words: true` (docs/CONTRACT-recording.md §2). */
+  segments?: { text: string; start?: number; end?: number; no_speech_prob?: number; avg_logprob?: number }[]
+  /** With `words: true`: every word with its time in seconds. */
+  words?: { word: string; start: number; end: number }[]
 }
 
-/** Sends one recorded speech segment to Groq Whisper (through Rust). */
-export async function transcribe(audio: Blob, opts: { model: string; prompt?: string }): Promise<Transcript> {
+/**
+ * Sends recorded speech to Groq Whisper (through Rust). `words`: also ask for word and segment
+ * times (header `x-words: 1`), for a screen recording's narration.
+ */
+export async function transcribe(audio: Blob, opts: { model: string; prompt?: string; words?: boolean }): Promise<Transcript> {
   const mime = audio.type || 'audio/webm'
   const headers: Record<string, string> = { 'x-mime': mime, 'x-model': opts.model }
   // Headers must be ASCII; Whisper's prompt only needs the recent tail anyway.
   if (opts.prompt) headers['x-prompt'] = encodeURIComponent(opts.prompt.slice(-400))
+  if (opts.words) headers['x-words'] = '1'
   return call<Transcript>('transcribe', new Uint8Array(await audio.arrayBuffer()), headers)
 }
 
@@ -455,3 +462,63 @@ export const previewPick = (on: boolean) => call<void>('preview_pick', { on })
 export const previewState = () => call<PreviewPageState>('preview_state')
 /** The workspace's dev server command, from package.json and the lockfile; null when there is none. */
 export const findDevCommand = (root: string) => call<{ command: string; script: string } | null>('find_dev_command', { root })
+
+/* ---------- recording the preview (docs/CONTRACT-recording.md §2) ---------- */
+
+/** One event of a clip's timeline, as Rust stores it. Times are ms since the clip started. */
+export interface RawRecEvent {
+  type?: string
+  kind?: string
+  ms?: number
+  t?: number
+  at?: number
+  time?: number
+  [key: string]: unknown
+}
+
+export interface RecordingFrame {
+  ms: number
+  mime: string
+  /** base64 jpeg */
+  data: string
+}
+
+export interface RecordingMeta {
+  id: string
+  url: string
+  device: string
+  width: number
+  height: number
+  durationMs: number
+  startedAt: number
+  hasVoice: boolean
+}
+
+/** Starts the screencast of the preview. 409 when the preview isn't open or a recording runs. */
+export const recordingStart = (fps: number, maxMs: number, device?: string, hasVoice?: boolean) =>
+  call<{ id: string; startedAt: number; width?: number; height?: number }>('recording_start', { fps, maxMs, device, hasVoice })
+/** Stops it and writes timeline.json and meta.json. */
+export const recordingStop = (id: string) => call<{ id: string; durationMs: number; frames: number }>('recording_stop', { id })
+/** Stores the clip's video (webm with sound). */
+export const recordingSaveVideo = (id: string, bytes: Uint8Array) => call<{ size: number }>('recording_save_video', bytes, { 'x-id': id })
+/** The nearest stored frame for each `at` (ms), or frames between `from` and `to` (ms) at `fps`. At most 12. */
+export const recordingFrames = (a: { id: string; at?: number[]; from?: number; to?: number; fps?: number }) =>
+  call<{ frames: RecordingFrame[] }>('recording_frames', a)
+export const recordingTimeline = (a: { id: string; from?: number; to?: number }) => call<{ events: RawRecEvent[] }>('recording_timeline', a)
+export const recordingMeta = (id: string) => call<RecordingMeta>('recording_meta', { id })
+/**
+ * The clip's webm: Rust answers with the raw bytes (an ArrayBuffer), or with a file path for
+ * the asset protocol. Either way this resolves with a URL a <video> can play.
+ */
+export async function recordingVideoUrl(id: string): Promise<string> {
+  const r = await call<unknown>('recording_video', { id })
+  const blob = (bytes: BlobPart) => URL.createObjectURL(new Blob([bytes], { type: 'video/webm' }))
+  if (r instanceof ArrayBuffer) return blob(r)
+  if (ArrayBuffer.isView(r)) return blob(new Uint8Array(r.buffer as ArrayBuffer, r.byteOffset, r.byteLength))
+  if (Array.isArray(r)) return blob(new Uint8Array(r as number[]))
+  const path = typeof r === 'string' ? r : r && typeof r === 'object' && typeof (r as { path?: unknown }).path === 'string' ? (r as { path: string }).path : ''
+  if (!path) throw new ApiError("The recording's video couldn't be read.", 500)
+  return convertFileSrc(path)
+}
+export const deleteRecordings = (ids: string[]) => (ids.length ? call<void>('delete_recordings', { ids }) : Promise.resolve())
+export const recordingsUsage = () => call<{ count: number; bytes: number }>('recordings_usage')

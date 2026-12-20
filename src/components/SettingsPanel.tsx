@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
+import { Clapperboard, Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
 import { EffortControl } from './EffortControl'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
-import { attachmentsUsage } from '../lib/api'
+import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
 import './workspace.css'
 
@@ -40,12 +40,18 @@ export function SettingsPanel({
   const [confirm, setConfirm] = useState(false)
   /** Attachment files kept on this PC; null until known (or when Rust can't say). */
   const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null)
+  /** Screen recordings kept on this PC; null until known. */
+  const [recUsage, setRecUsage] = useState<{ count: number; bytes: number } | null>(null)
   const [usageEpoch, setUsageEpoch] = useState(0)
   useEffect(() => {
     let live = true
     attachmentsUsage().then(
       (u) => live && setUsage(u),
       () => live && setUsage(null),
+    )
+    recordingsUsage().then(
+      (u) => live && setRecUsage(u),
+      () => live && setRecUsage(null),
     )
     return () => {
       live = false
@@ -226,6 +232,12 @@ export function SettingsPanel({
                   , with {usage.count} {usage.count === 1 ? 'attachment' : 'attachments'} ({formatBytes(usage.bytes)})
                 </>
               ) : null}
+              {recUsage && recUsage.count > 0 ? (
+                <>
+                  {usage && usage.count > 0 ? ' and ' : ', with '}
+                  {recUsage.count} screen {recUsage.count === 1 ? 'recording' : 'recordings'} ({formatBytes(recUsage.bytes)})
+                </>
+              ) : null}
               .
             </p>
             <button
@@ -320,6 +332,23 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
                 <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + IN_WORKSPACE.length + i} onToggle={() => toggle(t.name)} />
               ))}
             </ul>
+
+            <div className="tool-group">
+              <Clapperboard size={13} aria-hidden />
+              <span>In screen recordings</span>
+            </div>
+            <p className="field-help tool-group__help">Offered when the chat has a recording of the preview (the red dot in the preview’s toolbar).</p>
+            <ul className="tool-opts tool-opts--ws">
+              {IN_RECORDINGS.map((t, i) => (
+                <ToolOpt
+                  key={t.name}
+                  tool={t}
+                  on={!value.off.includes(t.name)}
+                  index={GENERAL.length + IN_WORKSPACE.length + IN_PREVIEW.length + i}
+                  onToggle={() => toggle(t.name)}
+                />
+              ))}
+            </ul>
           </motion.div>
         )}
       </AnimatePresence>
@@ -327,9 +356,10 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
   )
 }
 
-const GENERAL = TOOLS.filter((t) => !t.workspace && !t.preview)
+const GENERAL = TOOLS.filter((t) => !t.workspace && !t.preview && !t.recording)
 const IN_WORKSPACE = TOOLS.filter((t) => t.workspace)
 const IN_PREVIEW = TOOLS.filter((t) => t.preview)
+const IN_RECORDINGS = TOOLS.filter((t) => t.recording)
 
 function ToolOpt({ tool: t, on, index, onToggle }: { tool: Tool; on: boolean; index: number; onToggle: () => void }) {
   return (

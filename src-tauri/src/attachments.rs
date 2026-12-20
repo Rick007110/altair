@@ -74,7 +74,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// 16 hex characters from the OS's CSPRNG.
-fn new_id() -> ApiResult<String> {
+pub fn new_id() -> ApiResult<String> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|e| api_err(500, format!("No random numbers: {e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

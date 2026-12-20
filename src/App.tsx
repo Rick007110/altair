@@ -2,14 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { ArrowDown, MonitorSmartphone, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
-import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
+import { ApiError, appReady, deleteRecordings, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
 import { activeTools, runTool, toolByName, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
-import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
-import { attachmentIds, buildParts, removeAttachments } from './lib/attachments'
+import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
+import { attachmentIds, buildParts, recordingIds, removeAttachments } from './lib/attachments'
+import { forgetClips, recordingParts } from './lib/recording'
 import { Background } from './components/Background'
 import { Sidebar } from './components/Sidebar'
 import { ModelPicker } from './components/ModelPicker'
@@ -76,6 +77,23 @@ function titleFromFiles(files: Attachment[]) {
   const names = files.map((f) => f.name.replace(/\.[^.]+$/, ''))
   const joined = names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and ')
   return titleFromText(joined) || 'Attachments'
+}
+
+/**
+ * The labels the model knows a chat's recordings by: `rec1`, `rec2`… in the order they were
+ * sent (contract §3). Keyed by the recording's id.
+ */
+function recordingLabels(messages: Msg[]) {
+  const out = new Map<string, string>()
+  for (const m of messages) if (m.recording?.id && !out.has(m.recording.id)) out.set(m.recording.id, `rec${out.size + 1}`)
+  return out
+}
+
+/** Deletes recordings' folders in Rust (errors are ignored: nothing to do about them). */
+function removeRecordings(ids: string[]) {
+  if (!ids.length) return
+  forgetClips(ids)
+  void deleteRecordings(ids).catch(() => {})
 }
 
 /** Said instead of a screenshot from an earlier reply (only the reply that took it sends the picture). */
@@ -324,7 +342,15 @@ export default function App() {
    * `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills.
    * Async because attachments are read back (from the cache or Rust) to build the parts.
    */
-  const toApi = async (history: Msg[], withSkills = false, workspace?: string, light = false, preview?: ChatPreview, canSee = false): Promise<ApiMessage[]> => {
+  const toApi = async (
+    history: Msg[],
+    withSkills = false,
+    workspace?: string,
+    light = false,
+    preview?: ChatPreview,
+    canSee = false,
+    recTools = false,
+  ): Promise<ApiMessage[]> => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
     // Static text, the same on every request, so cached and preserved thinking stay valid.
@@ -338,8 +364,11 @@ export default function App() {
       out.push({ role: 'system', content: previewSystemLine(getPreviewLive().url || preview.url, preview.device, width) })
     }
     // Every message's files are read at once; each lands back in its own message.
+    const labels = recordingLabels(history)
     const parts = await Promise.all(
-      history.map((m) => (m.role === 'user' && !m.error && (m.attachments?.length || m.picks?.length) ? userParts(m, canSee) : null)),
+      history.map((m) =>
+        m.role === 'user' && !m.error && (m.attachments?.length || m.picks?.length || m.recording) ? userParts(m, canSee, labels, recTools) : null,
+      ),
     )
     history.forEach((m, i) => {
       if (m.error) return
@@ -357,18 +386,25 @@ export default function App() {
   }
 
   /**
-   * A user message with files or picked elements as parts: the text, the files' text, the
-   * picks (selector, tag, HTML, styles), then the images (files first, then the crops). A
-   * model that can't see gets the picks without their crops.
+   * A user message with files, picked elements or a recording as parts: the text (or the
+   * recording's transcript), the files' text, the picks (selector, tag, HTML, styles), then the
+   * images (files first, then the crops), then the recording: its description, narration and
+   * timeline, and its overview frames with a caption each. A model that can't see gets the
+   * picks without their crops and the recording without its frames.
    */
-  const userParts = async (m: Msg, canSee: boolean): Promise<Part[]> => {
-    const text = userText(m)
+  const userParts = async (m: Msg, canSee: boolean, labels: Map<string, string>, recTools: boolean): Promise<Part[]> => {
+    const typed = userText(m)
+    const text = typed.trim() ? typed : (m.recording?.transcript ?? '')
     const base: Part[] = m.attachments?.length ? await buildParts(text, m.attachments) : text.trim() ? [{ type: 'text', text }] : []
-    if (!m.picks?.length) return base
-    const picked = await pickParts(canSee ? m.picks : m.picks.map(({ attachmentId: _, ...p }) => p))
-    const at = base.findIndex((p) => p.type === 'image')
-    const cut = at < 0 ? base.length : at
-    return [...base.slice(0, cut), ...picked.texts, ...base.slice(cut), ...picked.images]
+    let out = base
+    if (m.picks?.length) {
+      const picked = await pickParts(canSee ? m.picks : m.picks.map(({ attachmentId: _, ...p }) => p))
+      const at = base.findIndex((p) => p.type === 'image')
+      const cut = at < 0 ? base.length : at
+      out = [...base.slice(0, cut), ...picked.texts, ...base.slice(cut), ...picked.images]
+    }
+    if (m.recording) out = [...out, ...(await recordingParts(m.recording, labels.get(m.recording.id) ?? 'rec1', canSee, recTools))]
+    return out
   }
 
   /**
@@ -446,11 +482,16 @@ export default function App() {
     const canSee = models.find((m) => m.id === model)?.vision === true
     // The preview tools are offered while the chat's preview shows a page.
     const previewOpen = Boolean(preview?.url)
-    // Light mode keeps only the workspace and preview tools (when the chat has a folder or an
-    // open preview): no general tools, no skills list. Without either it offers no tools at all.
-    const tools = activeTools(settings.tools, Boolean(workspace), previewOpen).filter((t) => {
+    // The recording tools, while the chat has a recording (by the labels the model reads).
+    const labels = recordingLabels(history)
+    const recordings = new Map<string, Recording>()
+    for (const m of history) if (m.recording && labels.has(m.recording.id)) recordings.set(labels.get(m.recording.id)!, m.recording)
+    // Light mode keeps only the workspace, preview and recording tools (when the chat has a
+    // folder, an open preview or a recording): no general tools, no skills list. Without any of
+    // them it offers no tools at all.
+    const tools = activeTools(settings.tools, Boolean(workspace), previewOpen, recordings.size > 0).filter((t) => {
       const def = toolByName(t.name)
-      return !light || def?.workspace || def?.preview
+      return !light || def?.workspace || def?.preview || def?.recording
     })
     // Image parts tools returned during this reply, by call id (saved rounds keep only files).
     const toolImages = new Map<string, Part[]>()
@@ -612,7 +653,15 @@ export default function App() {
     }
 
     try {
-      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), workspace, light, previewOpen ? preview : undefined, canSee)
+      base = await toApi(
+        history,
+        tools.some((t) => t.name === 'use_skill'),
+        workspace,
+        light,
+        previewOpen ? preview : undefined,
+        canSee,
+        tools.some((t) => toolByName(t.name)?.recording),
+      )
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
@@ -712,6 +761,7 @@ export default function App() {
               },
               chatId,
               canSee,
+              recordings,
               preview: previewOpen
                 ? {
                     device: () => chatsRef.current.find((c) => c.id === chatId)?.preview?.device ?? getPreviewLive().device,
@@ -766,8 +816,13 @@ export default function App() {
       // Titles ignore attachments; a message with only files is named after them.
       if (chat?.title === NEW_TITLE && firstUser) {
         if (firstUser.content.trim()) makeTitle(chatId, model, firstUser.content, splitThink(content).answer)
-        else if (firstUser.attachments?.length || firstUser.picks?.length) {
-          const title = firstUser.attachments?.length ? titleFromFiles(firstUser.attachments) : titleFromPicks(firstUser.picks!)
+        else if (firstUser.recording?.transcript?.trim()) makeTitle(chatId, model, firstUser.recording.transcript, splitThink(content).answer)
+        else if (firstUser.attachments?.length || firstUser.picks?.length || firstUser.recording) {
+          const title = firstUser.attachments?.length
+            ? titleFromFiles(firstUser.attachments)
+            : firstUser.picks?.length
+              ? titleFromPicks(firstUser.picks)
+              : 'Screen recording'
           setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title } : c)))
         }
       }
@@ -793,7 +848,7 @@ export default function App() {
     }
   }
 
-  const send = (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[]) => {
+  const send = (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[], recording?: Recording) => {
     if (streaming || !settings.model) return
     const now = Date.now()
     const userMsg: Msg = {
@@ -804,6 +859,7 @@ export default function App() {
       createdAt: now,
       ...(attachments?.length ? { attachments } : {}),
       ...(picks?.length ? { picks } : {}),
+      ...(recording ? { recording } : {}),
     }
     const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
 
@@ -883,7 +939,10 @@ export default function App() {
     if (streaming?.chatId === id) stop()
     // Its files go with it.
     const gone = chatsRef.current.find((c) => c.id === id)
-    if (gone) removeAttachments(attachmentIds(gone.messages))
+    if (gone) {
+      removeAttachments(attachmentIds(gone.messages))
+      removeRecordings(recordingIds(gone.messages))
+    }
     setChats((cs) => cs.filter((c) => c.id !== id))
     if (id === activeId) setActiveId(null)
   }
@@ -1131,6 +1190,7 @@ export default function App() {
                     onClearAll={() => {
                       stop()
                       removeAttachments(chatsRef.current.flatMap((c) => attachmentIds(c.messages)))
+                      removeRecordings(chatsRef.current.flatMap((c) => recordingIds(c.messages)))
                       setChats([])
                       setActiveId(null)
                     }}

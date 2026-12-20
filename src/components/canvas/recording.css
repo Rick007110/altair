@@ -1,0 +1,955 @@
+/* ==========================================================================
+   Recording the preview (phase 7): the record button, its menu, the red frame
+   around the preview, the clip chip in the composer and the player in the chat
+   ========================================================================== */
+
+/* ---------- the button in the toolbar ---------- */
+.rec {
+  position: relative;
+  flex: none;
+  display: flex;
+  margin-left: 2px;
+}
+
+.rec__shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  overflow: hidden;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color 0.25s, box-shadow 0.3s;
+}
+
+.rec__shell:not(.rec__shell--on):hover {
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.rec__shell--on {
+  background: linear-gradient(135deg, rgba(255, 84, 112, 0.2), rgba(255, 84, 112, 0.1));
+  box-shadow: inset 0 0 0 1px rgba(255, 84, 112, 0.5), 0 6px 20px -8px rgba(255, 84, 112, 0.6);
+}
+
+.rec__idle {
+  display: flex;
+  align-items: center;
+  height: 28px;
+}
+
+.rec__go,
+.rec__more {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  color: var(--muted);
+  transition: color 0.2s;
+}
+
+.rec__go {
+  width: 28px;
+}
+
+.rec__more {
+  width: 16px;
+  margin-left: -4px;
+  padding-right: 2px;
+}
+
+.rec__go:hover:not(:disabled),
+.rec__more:hover:not(:disabled),
+.rec__more--on {
+  color: var(--text);
+}
+
+.rec__go:disabled,
+.rec__more:disabled {
+  opacity: 0.4;
+}
+
+/* The record icon: a red dot with the mode's tiny glyph beside it. */
+.rec__ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.rec__ico i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ff8da0, var(--danger) 60%, #d6304f);
+  box-shadow: 0 0 0 2px rgba(255, 84, 112, 0.18), 0 0 10px -1px rgba(255, 84, 112, 0.7);
+  transition: transform 0.25s var(--ease-out), box-shadow 0.25s;
+}
+
+.rec__go:hover:not(:disabled) .rec__ico i {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px rgba(255, 84, 112, 0.22), 0 0 14px 0 rgba(255, 84, 112, 0.8);
+}
+
+.rec__ico-mode {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  padding: 1px;
+  border-radius: 4px;
+  color: var(--text-2);
+  background: var(--bg-2);
+}
+
+.rec__spin {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 84, 112, 0.25);
+  border-top-color: var(--danger);
+  animation: spin 0.8s linear infinite;
+}
+
+/* The pill while recording. */
+.rec__pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  color: #ffd6de;
+  white-space: nowrap;
+}
+
+.rec__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 8px rgba(255, 84, 112, 0.9);
+  animation: rec-dot 1.4s ease-out infinite;
+}
+
+@keyframes rec-dot {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 84, 112, 0.75), 0 0 8px rgba(255, 84, 112, 0.9);
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.55;
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(255, 84, 112, 0), 0 0 8px rgba(255, 84, 112, 0.9);
+    opacity: 1;
+  }
+}
+
+.rec__time {
+  display: inline-flex;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.rec__max {
+  color: rgba(255, 214, 222, 0.5);
+  font-weight: 500;
+}
+
+.rec__count {
+  display: inline-block;
+  color: #fff;
+}
+
+.rec__pill--ending .rec__dot {
+  animation-duration: 0.7s;
+}
+
+.rec__pill--ending::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(255, 84, 112, 0.18);
+  animation: rec-ending 1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes rec-ending {
+  50% {
+    background: rgba(255, 84, 112, 0.34);
+  }
+}
+
+/* Five bars that follow the mic (--lvl is set every frame). */
+.rec__meter {
+  --lvl: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.rec__meter i {
+  width: 2.5px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(to top, #ff9aad, #fff);
+  transform-origin: center;
+  transform: scaleY(clamp(0.16, calc(0.16 + var(--lvl) * var(--k, 1)), 1));
+  transition: transform 0.07s linear;
+}
+
+.rec__meter i:nth-child(1) {
+  --k: 0.7;
+}
+.rec__meter i:nth-child(2) {
+  --k: 1.25;
+}
+.rec__meter i:nth-child(3) {
+  --k: 1.7;
+}
+.rec__meter i:nth-child(4) {
+  --k: 1.1;
+}
+.rec__meter i:nth-child(5) {
+  --k: 0.6;
+}
+
+.rec__stop {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  color: #fff;
+  background: var(--danger);
+  box-shadow: 0 2px 8px -2px rgba(255, 84, 112, 0.9);
+  transition: transform 0.2s var(--ease-out);
+}
+
+.rec__pill:hover .rec__stop {
+  transform: scale(1.1);
+}
+
+.rec__used {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 2px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 84, 112, 0.2), var(--danger));
+  transform-origin: left center;
+  transition: transform 0.2s linear;
+  pointer-events: none;
+}
+
+/* ---------- the mode menu ---------- */
+.rec-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -8px;
+  z-index: 20;
+  width: 246px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(16, 20, 31, 0.97);
+  border: 1px solid var(--border-2);
+  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.02);
+  backdrop-filter: blur(18px);
+  transform-origin: top right;
+}
+
+.rec-menu__head {
+  padding: 6px 8px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.rec-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 10px;
+  text-align: left;
+  transition: background-color 0.18s;
+}
+
+.rec-menu__item:hover,
+.rec-menu__item:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.rec-menu__item--on {
+  background: rgba(255, 84, 112, 0.08);
+}
+
+.rec-menu__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: #ff9aad;
+  background: linear-gradient(135deg, rgba(255, 84, 112, 0.18), rgba(125, 107, 255, 0.14));
+  box-shadow: inset 0 0 0 1px rgba(255, 84, 112, 0.22);
+}
+
+.rec-menu__icon--voice {
+  color: var(--a1);
+  background: linear-gradient(135deg, rgba(124, 220, 255, 0.16), rgba(77, 141, 255, 0.16));
+  box-shadow: inset 0 0 0 1px rgba(124, 220, 255, 0.25);
+}
+
+.rec-menu__text {
+  flex: 1;
+  display: grid;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.rec-menu__text b {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.rec-menu__text small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.rec-menu__check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--danger);
+  box-shadow: 0 3px 10px -3px rgba(255, 84, 112, 0.9);
+}
+
+.rec-menu__foot {
+  margin: 4px 2px 0;
+  padding: 7px 6px 3px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.rec-menu__foot kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-2);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+}
+
+/* ---------- the red frame around the preview while recording ---------- */
+.pv-stage {
+  transition: border-color 0.3s, box-shadow 0.4s;
+}
+
+.pv-stage.pv-stage--rec {
+  border-color: rgba(255, 84, 112, 0.85);
+  box-shadow: 0 0 0 1px rgba(255, 84, 112, 0.45), 0 0 26px -6px rgba(255, 84, 112, 0.6);
+  animation: rec-frame 2.4s ease-in-out infinite;
+}
+
+@keyframes rec-frame {
+  50% {
+    box-shadow: 0 0 0 1px rgba(255, 84, 112, 0.7), 0 0 34px -4px rgba(255, 84, 112, 0.75);
+  }
+}
+
+/* ---------- the clip in the composer ---------- */
+.clip-row-wrap {
+  overflow: hidden;
+}
+
+.clip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px 2px;
+}
+
+.att-row-wrap + .clip-row-wrap .clip-row,
+.pick-row-wrap + .clip-row-wrap .clip-row {
+  padding-top: 8px;
+}
+
+.rec-chip {
+  --chip: 255, 84, 112;
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  max-width: 300px;
+  padding: 0 32px 0 5px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(255, 84, 112, 0.07), rgba(125, 107, 255, 0.05)), rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(var(--chip), 0.26);
+  box-shadow: 0 8px 22px -14px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.25s, box-shadow 0.3s;
+}
+
+.rec-chip:hover {
+  border-color: rgba(var(--chip), 0.5);
+  box-shadow: 0 10px 26px -12px rgba(var(--chip), 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.rec-chip--busy {
+  animation: att-breathe 1.4s ease-in-out infinite;
+}
+
+.rec-chip--error {
+  --chip: 255, 207, 112;
+}
+
+.rec-chip__thumb {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 42px;
+  overflow: hidden;
+  border-radius: 9px;
+  color: #ff9aad;
+  background: linear-gradient(135deg, rgba(255, 84, 112, 0.16), rgba(125, 107, 255, 0.16));
+  cursor: pointer;
+}
+
+.rec-chip__thumb:disabled {
+  cursor: default;
+}
+
+.rec-chip__thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.rec-chip__play {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(5, 7, 14, 0.6);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(4px);
+  transition: transform 0.25s var(--ease-out), background-color 0.2s;
+}
+
+.rec-chip__play svg {
+  margin-left: 1px;
+}
+
+.rec-chip__thumb:hover:not(:disabled) .rec-chip__play {
+  transform: scale(1.15);
+  background: var(--danger);
+}
+
+.rec-chip__spin {
+  width: 14px;
+  height: 14px;
+}
+
+.rec-chip__len {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  color: #fff;
+  background: rgba(5, 7, 14, 0.72);
+}
+
+.rec-chip__text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.rec-chip__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.rec-chip__name svg {
+  flex: none;
+  color: #ff9aad;
+}
+
+.rec-chip__status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.rec-chip__err {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--a4);
+}
+
+.rec-chip__x {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 50%;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.rec-chip__x:hover {
+  color: #fff;
+  background: rgba(255, 84, 112, 0.8);
+}
+
+/* ---------- the player in the chat ---------- */
+.rec-msg {
+  width: min(460px, 100%);
+  margin: 4px 0 6px;
+}
+
+.rec-player {
+  --bar-h: 38px;
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 16px 16px 6px 16px;
+  background: #070a13;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.95), 0 10px 30px -18px rgba(255, 84, 112, 0.25);
+  isolation: isolate;
+}
+
+.rec-player:focus-visible {
+  outline: 2px solid var(--a2);
+  outline-offset: 2px;
+}
+
+.rec-player--big {
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.rec-player__screen {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+
+.rec-player__poster,
+.rec-player__video,
+.rec-player__blank {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #070a13;
+}
+
+.rec-player__blank {
+  background:
+    radial-gradient(circle at 30% 20%, rgba(255, 84, 112, 0.12), transparent 60%),
+    radial-gradient(circle at 80% 90%, rgba(125, 107, 255, 0.14), transparent 55%),
+    #070a13;
+}
+
+.rec-player__poster {
+  z-index: 1;
+  transition: opacity 0.3s;
+}
+
+.rec-player__poster--off {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A soft shade at the bottom so the controls and captions read on any page. */
+.rec-player__screen::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  height: 46%;
+  background: linear-gradient(to top, rgba(4, 6, 12, 0.85), rgba(4, 6, 12, 0.35) 45%, transparent);
+  pointer-events: none;
+  transition: opacity 0.35s;
+}
+
+.rec-player--playing:not(:hover):not(:focus-within) .rec-player__screen::after {
+  opacity: 0.35;
+}
+
+.rec-player__bigplay {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - var(--bar-h) / 2);
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin: -27px 0 0 -27px;
+  border-radius: 50%;
+  color: #fff;
+  background: linear-gradient(135deg, rgba(255, 84, 112, 0.92), rgba(125, 107, 255, 0.9));
+  box-shadow: 0 12px 30px -8px rgba(255, 84, 112, 0.7), 0 0 0 6px rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  transition: transform 0.25s var(--ease-out);
+}
+
+.rec-player--big .rec-player__bigplay {
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+}
+
+.rec-player__bigplay svg {
+  margin-left: 3px;
+}
+
+.rec-player__screen:hover .rec-player__bigplay {
+  transform: scale(1.08);
+}
+
+.rec-player__missing {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: rgba(4, 6, 12, 0.6);
+  backdrop-filter: blur(2px);
+}
+
+.rec-player__caption {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bar-h) + 6px);
+  z-index: 3;
+  translate: -50% 0;
+  display: grid;
+  max-width: calc(100% - 28px);
+  pointer-events: none;
+}
+
+.rec-player__caption span {
+  grid-area: 1 / 1;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  color: #fff;
+  background: rgba(4, 6, 12, 0.78);
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.9);
+  text-wrap: balance;
+}
+
+.rec-player--big .rec-player__caption span {
+  font-size: 16px;
+  padding: 6px 14px;
+}
+
+/* The control bar sits over the bottom of the video. */
+.rec-player__bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--bar-h);
+  padding: 0 8px;
+  transition: opacity 0.3s, transform 0.35s var(--ease-out);
+}
+
+.rec-player--playing:not(:hover):not(:focus-within) .rec-player__bar {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.rec-player__btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--text);
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.rec-player__btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.rec-player__btn:disabled {
+  opacity: 0.4;
+}
+
+.rec-player__btn--on {
+  color: var(--a1);
+}
+
+.rec-player__track {
+  position: relative;
+  flex: 1;
+  min-width: 40px;
+  height: 22px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.rec-player__track:focus-visible {
+  outline: none;
+}
+
+.rec-player__track:focus-visible .rec-player__knob {
+  box-shadow: 0 0 0 3px rgba(77, 141, 255, 0.6), 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.rec-player__rail,
+.rec-player__fill,
+.rec-player__speech {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 3px;
+  pointer-events: none;
+  transition: height 0.15s, margin-top 0.15s;
+}
+
+.rec-player__rail {
+  right: 0;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* Where the user was talking. */
+.rec-player__speech {
+  background: rgba(124, 220, 255, 0.28);
+  border-radius: 2px;
+}
+
+.rec-player__fill {
+  background: linear-gradient(90deg, var(--danger), #ff8da0);
+  box-shadow: 0 0 10px -2px rgba(255, 84, 112, 0.7);
+}
+
+.rec-player__track:hover .rec-player__rail,
+.rec-player__track:hover .rec-player__fill,
+.rec-player__track:hover .rec-player__speech,
+.rec-player__track--drag .rec-player__rail,
+.rec-player__track--drag .rec-player__fill,
+.rec-player__track--drag .rec-player__speech {
+  height: 6px;
+  margin-top: -3px;
+}
+
+.rec-player__knob {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  transform: scale(0.85);
+  transition: transform 0.18s var(--ease-out), box-shadow 0.2s;
+}
+
+.rec-player__track:hover .rec-player__knob,
+.rec-player__track--drag .rec-player__knob {
+  transform: scale(1.1);
+}
+
+/* A dot on the timeline for each click. */
+.rec-player__mark {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--a1);
+  box-shadow: 0 0 0 2px rgba(5, 7, 14, 0.85), 0 0 8px rgba(124, 220, 255, 0.7);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease-out);
+}
+
+.rec-player__mark:hover {
+  transform: scale(1.5);
+}
+
+.rec-player__mark--now {
+  transform: scale(1.45);
+  background: #fff;
+}
+
+.rec-player__tip {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  z-index: 3;
+  translate: -50% 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #fff;
+  background: rgba(4, 6, 12, 0.88);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.rec-player__time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.rec-player__time span {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.rec-player__clicks,
+.rec-player__voice {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--a1);
+}
+
+.rec-player__voice {
+  color: #ff9aad;
+}
+
+/* ---------- the big player ---------- */
+.rec-lightbox__stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 56px 72px 60px;
+  pointer-events: none;
+}
+
+.rec-lightbox__box {
+  --ratio: 1.6;
+  width: min(calc(100vw - 144px), calc((100vh - 116px) * var(--ratio)));
+  max-height: calc(100vh - 116px);
+  pointer-events: auto;
+}
+
+.rec-lightbox__box .rec-player {
+  --bar-h: 46px;
+}
+
+.rec-lightbox__box .rec-player__bar {
+  gap: 10px;
+  padding: 0 14px;
+}
+
+.rec-lightbox__box .rec-player__time {
+  font-size: 12.5px;
+}
+
+@media (max-width: 560px) {
+  .rec-lightbox__stage {
+    padding: 56px 12px 60px;
+  }
+
+  .rec-lightbox__box {
+    width: min(calc(100vw - 24px), calc((100vh - 116px) * var(--ratio)));
+  }
+}
+
+/* ---------- calmer modes ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .rec__dot,
+  .rec__pill--ending::before,
+  .pv-stage.pv-stage--rec,
+  .rec-chip--busy {
+    animation: none !important;
+  }
+
+  .rec__meter i,
+  .rec__used,
+  .rec-player__bar {
+    transition: none;
+  }
+
+  .rec-player--playing:not(:hover):not(:focus-within) .rec-player__bar {
+    transform: none;
+  }
+}

@@ -34,7 +34,48 @@ export interface Msg {
   attachments?: Attachment[]
   /** User messages: elements picked in the preview (docs/CONTRACT-canvas.md §3), numbered from 1. */
   picks?: Pick[]
+  /** User messages: a screen recording of the preview (docs/CONTRACT-recording.md §3). */
+  recording?: Recording
   createdAt: number
+}
+
+/** A piece of a recording's transcript; times in seconds from the clip's start. */
+export interface RecordingSegment {
+  text: string
+  start: number
+  end: number
+}
+
+/**
+ * A screen recording of the preview. The clip's frames, timeline and video live in Rust
+ * (`<app data>/recordings/<id>/`); `poster` and `overview` are attachment files. The fields
+ * after `poster` are extras for the player and for what the model reads.
+ */
+export interface Recording {
+  id: string
+  durationMs: number
+  hasVoice: boolean
+  transcript?: string
+  /** Up to 8 frames (pointer drawn in) the model gets with the message. */
+  overview: string[]
+  /** The thumbnail; '' when it couldn't be saved. */
+  poster: string
+  url?: string
+  device?: PreviewDevice
+  /** The page's CSS size while recording. */
+  width?: number
+  height?: number
+  /** Pixel size of the frames (and the video). */
+  frameWidth?: number
+  frameHeight?: number
+  /** When each overview frame was taken (ms), in the order of `overview`. */
+  overviewMs?: number[]
+  /** Captions. */
+  segments?: RecordingSegment[]
+  /** Markers on the player's timeline. */
+  clicks?: { ms: number; label: string }[]
+  /** Narration paired with the pointer, then the timeline: the text inside <page-data> for the model. */
+  summary?: string
 }
 
 /** The preview's device sizes (docs/CONTRACT-canvas.md §1). */

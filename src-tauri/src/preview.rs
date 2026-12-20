@@ -29,7 +29,7 @@ use tauri::{
 use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, take_pwstr};
 use windows_core::{BOOL, HSTRING, PWSTR};
 
-use crate::{ApiError, ApiResult, api_err, devtools, workspace};
+use crate::{ApiError, ApiResult, api_err, devtools, recording, workspace};
 
 pub const LABEL: &str = "preview";
 /// The isolated world our script lives in, and the binding it reports through (only exposed there).
@@ -436,7 +436,7 @@ async fn world(app: &AppHandle, wv: &Webview) -> ApiResult<i64> {
 
 /// Runs `expression` (a call on `__altair`) in our isolated world and returns its value. The
 /// script is sent along each time; it does nothing when it's already there.
-async fn run(app: &AppHandle, wv: &Webview, expression: &str) -> ApiResult<Value> {
+pub(crate) async fn run(app: &AppHandle, wv: &Webview, expression: &str) -> ApiResult<Value> {
     let expression = format!("{PAGE_JS}\n;({expression})");
     let mut retried = false;
     loop {
@@ -632,7 +632,8 @@ async fn capture(wv: &Webview, clip: Clip, m: &Metrics, zoom: f64, beyond_viewpo
 
 /* ------------------------------------------------------------- picking --- */
 
-/// What our page script reports through the binding: a pick, Esc in pick mode, or a shortcut.
+/// What our page script reports through the binding: a pick, Esc in pick mode, a shortcut, or
+/// what the recording's tracer saw.
 fn on_report(app: &AppHandle, params: &Value) {
     if params["name"] != BINDING {
         return;
@@ -647,11 +648,22 @@ fn on_report(app: &AppHandle, params: &Value) {
             inner(app).pick = false;
             emit(app, "preview://pick-cancelled", Value::Null);
         }
-        Some("key") => {
-            let key = if message["key"] == "R" { "R" } else { "p" };
-            emit(app, "preview://key", json!({ "key": key, "shift": message["shift"].as_bool().unwrap_or(false) }));
-        }
+        // The recording's tracer (`recording.rs`).
+        Some("rec" | "viewport") => recording::on_report(app, &message),
+        Some("key") => emit(app, "preview://key", key_event(&message)),
         _ => {}
+    }
+}
+
+/// A shortcut pressed in the page, for the UI: P (pick), Shift+R (rulers), Shift+Alt+R (record)
+/// and Esc (stop recording; the script only sends it while a recording runs).
+fn key_event(message: &Value) -> Value {
+    let flag = |k: &str| message[k].as_bool().unwrap_or(false);
+    match message["key"].as_str() {
+        Some("Escape") => json!({ "key": "Escape" }),
+        Some("R") if flag("alt") => json!({ "key": "R", "shift": true, "alt": true }),
+        Some("R") => json!({ "key": "R", "shift": flag("shift") }),
+        _ => json!({ "key": "p", "shift": flag("shift") }),
     }
 }
 
@@ -741,6 +753,7 @@ fn emit_state(app: &AppHandle) {
 
 /// Closes the preview (with the main window, or from the UI).
 pub fn close(app: &AppHandle) {
+    recording::abort(app, recording::Reason::Closed);
     if let Some(wv) = app.get_webview(LABEL) {
         let _ = wv.close();
     }
@@ -1164,6 +1177,16 @@ mod tests {
         let ex = json!({ "text": "Uncaught", "exception": { "description": "TypeError: x is undefined\n    at f (app.js:1:2)" } });
         assert!(exception_text(&ex).starts_with("TypeError: x is undefined"));
         assert_eq!(exception_text(&json!({ "text": "Uncaught", "url": "http://localhost/a.js", "lineNumber": 9 })), "Uncaught (http://localhost/a.js:10)");
+    }
+
+    #[test]
+    fn page_shortcuts() {
+        assert_eq!(key_event(&json!({ "type": "key", "key": "R", "shift": true, "alt": true })), json!({ "key": "R", "shift": true, "alt": true }));
+        assert_eq!(key_event(&json!({ "type": "key", "key": "R", "shift": true })), json!({ "key": "R", "shift": true }));
+        assert_eq!(key_event(&json!({ "type": "key", "key": "Escape" })), json!({ "key": "Escape" }));
+        assert_eq!(key_event(&json!({ "type": "key", "key": "p", "shift": false })), json!({ "key": "p", "shift": false }));
+        // Anything else is P, as before.
+        assert_eq!(key_event(&json!({ "type": "key", "key": "<script>" })), json!({ "key": "p", "shift": false }));
     }
 
     #[test]

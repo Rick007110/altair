@@ -81,7 +81,6 @@ pub async fn call(wv: &Webview, method: &str, params: Value) -> ApiResult<Value>
 
 /// A subscription made with [`subscribe`]; pass it to [`unsubscribe`] to stop it.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Read by `unsubscribe`, which phase 7 (screencast) uses.
 pub struct Subscription {
     pub event: String,
     pub token: i64,
@@ -116,7 +115,6 @@ pub async fn subscribe(wv: &Webview, event: &str, f: impl FnMut(Value) + Send + 
 }
 
 /// Stops a subscription. Nothing happens if the webview is gone.
-#[allow(dead_code)] // Phase 7 (screencast) stops its frame subscription with this.
 pub async fn unsubscribe(wv: &Webview, sub: Subscription) -> ApiResult<()> {
     on_ui(wv, move |core, tx| {
         // SAFETY: COM calls on the UI thread.

@@ -36,12 +36,64 @@ const HALLUCINATIONS =
 export const dictationSupported = () =>
   typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'
 
-function pickMime() {
+/** The best audio format MediaRecorder offers here (webm/opus when it can), or '' for its default. */
+export function pickMime() {
   for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']) {
     if (MediaRecorder.isTypeSupported(m)) return m
   }
   return ''
 }
+
+/** The Whisper models to try, best first (turbo may not be on every account). */
+export const WHISPER_MODELS = MODELS
+
+/** Opens the microphone, with the same cleanup the dictation uses. Throws with a friendly message. */
+export async function openMic(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    })
+  } catch (e) {
+    throw new Error(micError(e))
+  }
+}
+
+/** What went wrong opening the microphone, for a toast. */
+export function micError(e: unknown) {
+  const name = (e as DOMException)?.name
+  return name === 'NotAllowedError'
+    ? 'Microphone access was blocked. Allow it and try again.'
+    : name === 'NotFoundError'
+      ? 'No microphone found.'
+      : `Could not open the microphone: ${(e as Error)?.message ?? e}`
+}
+
+/** A level meter on a stream: call `read()` for the current level (0..1); `close()` when done. */
+export function micLevel(stream: MediaStream) {
+  const ctx = new AudioContext()
+  const source = ctx.createMediaStreamSource(stream)
+  const analyser = ctx.createAnalyser()
+  analyser.fftSize = 1024
+  analyser.smoothingTimeConstant = 0.6
+  source.connect(analyser)
+  const samples = new Float32Array(analyser.fftSize)
+  let level = 0
+  return {
+    read() {
+      analyser.getFloatTimeDomainData(samples)
+      let sum = 0
+      for (const v of samples) sum += v * v
+      level = level * 0.6 + Math.min(1, Math.sqrt(sum / samples.length) * 9) * 0.4
+      return level
+    },
+    close() {
+      void ctx.close().catch(() => {})
+    },
+  }
+}
+
+/** Whisper invents these on near-silence. */
+export const isHallucination = (text: string) => HALLUCINATIONS.test(text.trim())
 
 export function useDictation({ onText, getContext, onError }: Options) {
   const [state, setState] = useState<DictationState>('idle')
@@ -132,19 +184,10 @@ export function useDictation({ onText, getContext, onError }: Options) {
     setState('starting')
     let stream: MediaStream
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      })
+      stream = await openMic()
     } catch (e) {
       setState('idle')
-      const name = (e as DOMException).name
-      opts.current.onError(
-        name === 'NotAllowedError'
-          ? 'Microphone access was blocked. Allow it and try again.'
-          : name === 'NotFoundError'
-            ? 'No microphone found.'
-            : `Could not open the microphone: ${(e as Error).message}`,
-      )
+      opts.current.onError((e as Error).message)
       return
     }
 

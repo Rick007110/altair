@@ -7,9 +7,11 @@ import { dictationSupported, useDictation } from '../lib/dictation'
 import { MicButton, VoiceWave } from './Voice'
 import { ComposerAttachments, DropOverlay, type PendingAttachment } from './Attachments'
 import { MAX_ATTACHMENTS, MAX_TEXT_BYTES, formatBytes, kindOf, prepareImage, readTextFile, removeAttachments, storeAttachment } from '../lib/attachments'
-import { uid, type Attachment, type Pick } from '../lib/types'
+import { uid, type Attachment, type Pick, type Recording } from '../lib/types'
 import { picksSettled, removePick, takePicks, usePendingPicks } from '../lib/picks'
 import { ComposerPicks } from './canvas/Picks'
+import { clipSettled, takeClip, usePendingClip } from '../lib/recording'
+import { ComposerClip } from './canvas/RecordingPlayer'
 
 export interface ComposerHandle {
   focus: () => void
@@ -22,7 +24,7 @@ interface Props {
   /** Why dictation can't be used right now (e.g. no Groq key); disables the mic. */
   dictationBlocked?: string
   /** `skill`: the name of a skill picked with "/" for this message. */
-  onSend: (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[]) => void
+  onSend: (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[], recording?: Recording) => void
   /** Opens the Skills panel (from the "/" menu when there's nothing to pick). */
   onOpenSkills?: () => void
   onStop: () => void
@@ -75,6 +77,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   const picks = usePendingPicks()
   const picksRef = useRef(picks)
   picksRef.current = picks
+  // A screen recording of the preview waits here too, until it's sent.
+  const clip = usePendingClip()
+  const clipRef = useRef(clip)
+  clipRef.current = clip
+  /** Clips whose transcript already went into the message box (it's only filled in once). */
+  const filled = useRef(new Set<string>())
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   /** Send was pressed while files were still saving. */
@@ -161,7 +169,20 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     return () => cancelAnimationFrame(frame)
   }, [dict.state, dict.level])
 
-  const hasContent = text.trim().length > 0 || att.items.length > 0 || picks.length > 0
+  // The transcript becomes the message when the box is empty (it can be edited before sending).
+  useEffect(() => {
+    const t = clip?.rec.transcript
+    if (!clip || !t || filled.current.has(clip.key)) return
+    filled.current.add(clip.key)
+    if (textRef.current.trim() || dict.state !== 'idle') return
+    textRef.current = t
+    setText(t)
+    setChunks([{ id: ++chunkId.current, start: 0 }])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clip?.key, clip?.rec.transcript])
+
+  const clipUsable = Boolean(clip && clip.status !== 'error')
+  const hasContent = text.trim().length > 0 || att.items.length > 0 || picks.length > 0 || clipUsable
   const canSend = hasContent && !streaming && !disabled && !waitingUpload
 
   const submit = useCallback(async () => {
@@ -172,21 +193,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       return
     }
     if (waitingRef.current || streaming || disabled) return
-    if (!textRef.current.trim() && !att.itemsRef.current.length && !picksRef.current.length) return
-    // Send waits for files (and picked elements' crops) that are still being saved.
-    if (att.itemsRef.current.some((a) => a.status === 'saving') || picksRef.current.some((p) => p.status === 'saving')) {
+    const clipWaiting = () => Boolean(clipRef.current && clipRef.current.status !== 'error')
+    if (!textRef.current.trim() && !att.itemsRef.current.length && !picksRef.current.length && !clipWaiting()) return
+    // Send waits for files (and picked elements' crops) that are still being saved, and for
+    // a recording that's still being saved or transcribed.
+    const clipBusy = clipRef.current?.status === 'saving' || clipRef.current?.status === 'transcribing'
+    if (att.itemsRef.current.some((a) => a.status === 'saving') || picksRef.current.some((p) => p.status === 'saving') || clipBusy) {
       waitingRef.current = true
       setWaitingUpload(true)
-      await Promise.all([att.settled(), picksSettled()])
+      await Promise.all([att.settled(), picksSettled(), clipSettled()])
       waitingRef.current = false
       setWaitingUpload(false)
     }
+    // A transcript that landed while waiting fills an empty box first; send it as it is.
     const body = textRef.current.trim()
-    if (!body && !att.itemsRef.current.length && !picksRef.current.length) return
+    if (!body && !att.itemsRef.current.length && !picksRef.current.length && !clipWaiting()) return
     const files = att.take()
     const picked = takePicks()
-    if (!body && !files.length && !picked.length) return
-    onSend(body, pickedRef.current?.name, files.length ? files : undefined, picked.length ? picked : undefined)
+    const recording = takeClip()
+    if (!body && !files.length && !picked.length && !recording) return
+    onSend(body, pickedRef.current?.name, files.length ? files : undefined, picked.length ? picked : undefined, recording)
     setPicked(null)
     setText('')
     setChunks([])
@@ -398,6 +424,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 
         <ComposerAttachments items={att.items} onRemove={att.remove} visionWarning={!canSee} />
         <ComposerPicks items={picks} onRemove={removePick} />
+        <ComposerClip />
         {picked && (
           <div className="skill-chip-row">
             <SkillChip skill={picked} onRemove={() => setPicked(null)} />
@@ -544,8 +571,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
                     type="button"
                     className="send send--waiting"
                     disabled
-                    aria-label="Saving attachments, sends when done"
-                    title="Saving attachments… sends when done"
+                    aria-label="Getting attachments ready, sends when done"
+                    title={clip && clip.status !== 'ready' ? 'Preparing the recording… sends when done' : 'Saving attachments… sends when done'}
                     initial={{ scale: 0 }}
                     animate={{ scale: 1 }}
                     exit={{ scale: 0 }}

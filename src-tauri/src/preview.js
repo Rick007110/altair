@@ -78,9 +78,13 @@
     return s;
   };
 
+  const isPassword = (el) => el.localName === 'input' && el.type === 'password';
+
   const describe = (el) => {
+    // A password field is described by its label, never its value.
+    const value = isPassword(el) ? '' : el.value;
     const raw =
-      (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('alt') || el.title || '') + '';
+      (el.innerText || value || el.getAttribute('aria-label') || el.getAttribute('alt') || el.title || '') + '';
     const text = raw.trim().replace(/\s+/g, ' ');
     return text ? `${nameOf(el)} "${text.length > 60 ? text.slice(0, 60) + '…' : text}"` : nameOf(el);
   };
@@ -260,7 +264,18 @@
         report({ type: 'cancel' });
         return;
       }
-      if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+      if (e.repeat) return;
+      // Recording shortcuts: Shift+Alt+R starts or stops (anywhere, even while typing), Esc stops
+      // a recording that runs. The page still gets both keys.
+      if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyR') {
+        report({ type: 'key', key: 'R', shift: true, alt: true });
+        return;
+      }
+      if (rec && e.key === 'Escape') {
+        report({ type: 'key', key: 'Escape' });
+        return;
+      }
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       const target = (e.composedPath && e.composedPath()[0]) || e.target;
       if (editable(target)) return;
       if (e.key === 'p' || e.key === 'P') report({ type: 'key', key: 'p', shift: e.shiftKey });
@@ -268,6 +283,300 @@
     },
     true,
   );
+
+  /* ------------------------------------------------------------- tracer --- */
+  // While the preview is recorded: what the user does and what the page does, on the clip's
+  // clock (ms since the recording started, by the same wall clock Rust stamps frames with).
+  // Only trusted events count. Nothing is added to the page: listeners and observers live in
+  // this world, and the page can't see them.
+
+  const INTERACTIVE =
+    'a[href],button,input,select,textarea,label,summary,[role=button],[role=link],[role=tab],' +
+    '[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[onclick],[contenteditable=""],[contenteditable=true]';
+  const POINTER_GAP = 34; // ≤ 30 samples a second
+  const SCROLL_GAP = 150;
+  const TYPING_PAUSE = 800;
+  const MAX_ANIMATIONS = 20; // a second
+
+  let rec = null;
+
+  const clock = (at) => Math.max(0, Math.round((at ?? Date.now()) - rec.start));
+  const send = (ev, at) => {
+    if (rec) report({ type: 'rec', ev: { t: clock(at), ...ev } });
+  };
+  const targetOf = (el) => ({ target: describe(el), selector: selectorOf(el) });
+  const viewport = () => {
+    const d = document.documentElement;
+    return { width: (d && d.clientWidth) || innerWidth, height: (d && d.clientHeight) || innerHeight };
+  };
+  const elementOf = (e) => {
+    const t = (e.composedPath && e.composedPath()[0]) || e.target;
+    return t instanceof Element ? t : t && t.parentElement;
+  };
+
+  // The control under the pointer: an interactive element, else the outermost of a run of
+  // elements with a pointer cursor (something with a click handler, most likely).
+  const interactiveOf = (el) => {
+    if (!(el instanceof Element) || el === host) return null;
+    const hit = el.closest(INTERACTIVE);
+    if (hit) return hit;
+    if (getComputedStyle(el).cursor !== 'pointer') return null;
+    let top = el;
+    for (let i = 0; i < 8; i++) {
+      const up = top.parentElement;
+      if (!up || up === document.body || getComputedStyle(up).cursor !== 'pointer') break;
+      top = up;
+    }
+    return top;
+  };
+
+  const valueOf = (el) => {
+    if (isPassword(el)) return '••••';
+    if (el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio')) return el.checked ? 'checked' : 'unchecked';
+    if (el.localName === 'select') return [...el.selectedOptions].map((o) => o.text).join(', ');
+    const v = String((el.isContentEditable ? el.innerText : el.value) ?? '');
+    return v.length > 80 ? v.slice(0, 80) + '…' : v;
+  };
+
+  // An `input` event for `el`, stamped with the last keystroke; null when the value is the one
+  // already sent.
+  const flushInput = (el) => {
+    if (!rec) return null;
+    const typing = rec.typing.get(el);
+    if (typing) clearTimeout(typing.timer);
+    rec.typing.delete(el);
+    const value = valueOf(el);
+    if (rec.values.get(el) === value) return null;
+    rec.values.set(el, value);
+    return { t: clock(typing && typing.at), type: 'input', ...targetOf(el), value };
+  };
+
+  const pointerSample = () => ({ type: 'pointer', x: round(rec.px), y: round(rec.py) });
+
+  const splitList = (v) => {
+    const out = [];
+    let depth = 0;
+    let cur = '';
+    for (const ch of String(v || '')) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) {
+        out.push(cur.trim());
+        cur = '';
+      } else cur += ch;
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  const listAt = (v, i) => {
+    const parts = splitList(v);
+    return parts[i % parts.length] || '';
+  };
+  const ms = (time) => {
+    const n = parseFloat(time);
+    if (!isFinite(n)) return 0;
+    return /ms$/.test(time) ? n : n * 1000;
+  };
+
+  const handlers = {
+    pointermove(e) {
+      rec.px = e.clientX;
+      rec.py = e.clientY;
+      const now = performance.now();
+      if (now - rec.lastPointer >= POINTER_GAP) {
+        rec.lastPointer = now;
+        clearTimeout(rec.pointerTimer);
+        rec.pointerTimer = 0;
+        send(pointerSample());
+      } else if (!rec.pointerTimer) {
+        // The last position of a quick move is always sent.
+        rec.pointerTimer = setTimeout(() => {
+          if (!rec) return;
+          rec.pointerTimer = 0;
+          rec.lastPointer = performance.now();
+          send(pointerSample());
+        }, POINTER_GAP);
+      }
+    },
+    pointerover(e) {
+      const el = interactiveOf(elementOf(e));
+      if (el && el !== rec.hovered) send({ type: 'hover', ...targetOf(el) });
+      rec.hovered = el;
+    },
+    click(e) {
+      const el = elementOf(e);
+      const target = el ? targetOf(interactiveOf(el) || el) : {};
+      send({ type: 'click', x: round(e.clientX), y: round(e.clientY), ...target });
+    },
+    input(e) {
+      const el = elementOf(e);
+      if (!el) return;
+      const root = el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : el;
+      const typing = rec.typing.get(root);
+      if (typing) clearTimeout(typing.timer);
+      const timer = setTimeout(() => {
+        const ev = flushInput(root);
+        if (ev && rec) report({ type: 'rec', ev });
+      }, TYPING_PAUSE);
+      rec.typing.set(root, { timer, at: Date.now() });
+    },
+    change(e) {
+      const el = elementOf(e);
+      const ev = el && flushInput(el);
+      if (ev) report({ type: 'rec', ev });
+    },
+    scroll(e) {
+      const t = e.target;
+      const el = t === document || t === document.documentElement || t === document.scrollingElement ? null : t;
+      if (el && !(el instanceof Element)) return;
+      const key = el || window;
+      if (rec.scrolls.has(key)) return;
+      rec.scrolls.set(
+        key,
+        setTimeout(() => {
+          if (!rec) return;
+          rec.scrolls.delete(key);
+          send(
+            el
+              ? { type: 'scroll', scrollX: round(el.scrollLeft), scrollY: round(el.scrollTop), ...targetOf(el) }
+              : { type: 'scroll', scrollX: round(scrollX), scrollY: round(scrollY) },
+          );
+        }, SCROLL_GAP),
+      );
+    },
+    animationstart(e) {
+      animated(e, 'animation', e.animationName);
+    },
+    transitionrun(e) {
+      animated(e, 'transition', e.propertyName);
+    },
+    resize() {
+      if (rec.resizing) return;
+      rec.resizing = setTimeout(() => {
+        if (!rec) return;
+        rec.resizing = 0;
+        report({ type: 'viewport', ...viewport() });
+      }, 200);
+    },
+  };
+
+  const animated = (e, kind, name) => {
+    const el = e.target;
+    if (!(el instanceof Element) || el === host) return;
+    const now = performance.now();
+    if (now - rec.animWindow > 1000) {
+      rec.animWindow = now;
+      rec.animCount = 0;
+    }
+    if (++rec.animCount > MAX_ANIMATIONS) return;
+    const seen = rec.animSeen.get(el);
+    if (seen && seen.name === name && now - seen.at < 250) return;
+    rec.animSeen.set(el, { name, at: now });
+    const cs = getComputedStyle(el, e.pseudoElement || null);
+    let duration;
+    let easing;
+    if (kind === 'animation') {
+      const i = Math.max(0, splitList(cs.animationName).indexOf(name));
+      duration = ms(listAt(cs.animationDuration, i));
+      easing = listAt(cs.animationTimingFunction, i);
+    } else {
+      const props = splitList(cs.transitionProperty);
+      let i = props.indexOf(name);
+      if (i < 0) i = Math.max(0, props.indexOf('all'));
+      duration = ms(listAt(cs.transitionDuration, i));
+      easing = listAt(cs.transitionTimingFunction, i);
+    }
+    send({ type: 'animation', kind, name, duration: Math.round(duration), easing, ...targetOf(el) });
+  };
+
+  for (const [type, handler] of Object.entries(handlers)) {
+    const passive = type === 'scroll' || type === 'pointermove';
+    window.addEventListener(
+      type,
+      (e) => {
+        if (!rec || !e.isTrusted) return;
+        try {
+          handler(e);
+        } catch {}
+      },
+      { capture: true, passive },
+    );
+  }
+
+  const observe = () => {
+    const observers = [];
+    const watch = (type, onEntry) => {
+      try {
+        const o = new PerformanceObserver((list) => {
+          if (rec) for (const entry of list.getEntries()) onEntry(entry);
+        });
+        o.observe({ type });
+        observers.push(o);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const at = (entry) => performance.timeOrigin + entry.startTime;
+    // Shifts right after input (a click that opens something) are kept too, marked `afterInput`:
+    // they don't count as layout instability, but they are part of what happened.
+    watch('layout-shift', (entry) => {
+      if (entry.value < 0.001) return;
+      const sources = (entry.sources || []).slice(0, 3).map((s) => (s.node instanceof Element ? describe(s.node) : s.node ? 'text' : 'a removed node'));
+      const ev = { type: 'layout-shift', value: Math.round(entry.value * 10000) / 10000, sources };
+      if (entry.hadRecentInput) ev.afterInput = true;
+      send(ev, at(entry));
+    });
+    const long = (entry) => {
+      if (entry.duration > 50) send({ type: 'long-frame', duration: Math.round(entry.duration) }, at(entry));
+    };
+    const types = PerformanceObserver.supportedEntryTypes || [];
+    if (!(types.includes('long-animation-frame') && watch('long-animation-frame', long))) watch('longtask', long);
+    return observers;
+  };
+
+  // Ends tracing; returns what was still held back (typing that hadn't paused, the last pointer
+  // position of a quick move) so Rust can add it.
+  const stopTrace = () => {
+    if (!rec) return [];
+    const rest = [];
+    if (rec.pointerTimer) rest.push({ t: clock(), ...pointerSample() });
+    for (const el of [...rec.typing.keys()]) {
+      const ev = flushInput(el);
+      if (ev) rest.push(ev);
+    }
+    clearTimeout(rec.pointerTimer);
+    clearTimeout(rec.resizing);
+    for (const timer of rec.scrolls.values()) clearTimeout(timer);
+    for (const o of rec.observers) o.disconnect();
+    rec = null;
+    return rest;
+  };
+
+  // `trace(startedAt)` turns tracing on (again, in a new document), `trace(0)` off.
+  const trace = (start) => {
+    if (!start) return stopTrace();
+    if (rec && rec.start === start) return viewport();
+    stopTrace();
+    rec = {
+      start,
+      px: 0,
+      py: 0,
+      lastPointer: -1e9,
+      pointerTimer: 0,
+      hovered: null,
+      typing: new Map(),
+      values: new WeakMap(),
+      scrolls: new Map(),
+      animSeen: new WeakMap(),
+      animWindow: 0,
+      animCount: 0,
+      resizing: 0,
+      observers: [],
+    };
+    rec.observers = observe();
+    return viewport();
+  };
 
   /* ---------------------------------------------------------------- api --- */
 
@@ -352,6 +661,7 @@
       return { scrollX: round(scrollX), scrollY: round(scrollY) };
     },
     pick: setPicking,
+    trace,
   };
 
   Object.defineProperty(window, '__altair', { value: api });

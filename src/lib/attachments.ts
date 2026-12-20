@@ -196,13 +196,20 @@ export function removeAttachments(ids: string[]) {
   void deleteAttachments(unique).catch(() => {})
 }
 
-/** Every file a chat's messages keep: attachments, the crops of picked elements and tool screenshots. */
+/**
+ * Every file a chat's messages keep: attachments, the crops of picked elements, tool
+ * screenshots, and a recording's thumbnail and overview frames.
+ */
 export const attachmentIds = (messages: Msg[]) =>
   messages.flatMap((m) => [
     ...(m.attachments?.map((a) => a.id) ?? []),
     ...(m.picks?.flatMap((p) => (p.attachmentId ? [p.attachmentId] : [])) ?? []),
     ...(m.rounds?.flatMap((r) => r.tools.flatMap((t) => t.images?.map((a) => a.id) ?? [])) ?? []),
+    ...(m.recording ? [m.recording.poster, ...(m.recording.overview ?? [])].filter(Boolean) : []),
   ])
+
+/** The screen recordings a chat's messages keep (their folders live in Rust). */
+export const recordingIds = (messages: Msg[]) => messages.flatMap((m) => (m.recording?.id ? [m.recording.id] : []))
 
 /* ---------- base64 ---------- */
 

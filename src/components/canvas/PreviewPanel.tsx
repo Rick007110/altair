@@ -56,6 +56,8 @@ import { folderName } from '../WorkspaceChip'
 import { refreshProcesses } from '../Processes'
 import type { ChatPreview, PreviewDevice } from '../../lib/types'
 import { DeviceFrame, RULER, layoutPage } from './DeviceFrame'
+import { Recorder } from './Recorder'
+import { getRecorder, stopRecording, toggleRecording, useRecorder } from '../../lib/recording'
 import { Rulers } from './Rulers'
 import { Guides, useGuideDrag, type Guide } from './Guides'
 import './canvas.css'
@@ -401,11 +403,16 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
       }),
     )
     keep(listen('preview://pick-cancelled', () => setPick(false, false)))
-    // Shortcuts pressed inside the page (it has the keyboard then): P and ⇧R.
+    // Shortcuts pressed inside the page (it has the keyboard then): P, ⇧R, and for recording
+    // ⇧⌥R and Esc (when Rust passes them on).
     keep(
-      listen<{ key: string; shift?: boolean }>('preview://key', (e) => {
-        if (e.payload?.key === 'R') toggleRulersRef.current()
-        else if (e.payload?.key === 'p') setPick(!picking.current)
+      listen<{ key: string; shift?: boolean; alt?: boolean }>('preview://key', (e) => {
+        const k = e.payload?.key
+        if (k?.toLowerCase() === 'r' && e.payload?.alt) toggleRecording((m) => onErrorRef.current(m))
+        else if (k === 'Escape') {
+          if (getRecorder().phase === 'recording') void stopRecording()
+        } else if (k === 'R') toggleRulersRef.current()
+        else if (k === 'p') setPick(!picking.current)
       }),
     )
     // The page tried to leave this PC (a link, a redirect, a new window): it stays put.
@@ -674,6 +681,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
   }
 
   /* ---------- render ---------- */
+  const recording = useRecorder().phase === 'recording'
   const title = pageState?.title?.trim() || (preview.url ? shortLocal(preview.url) : 'Preview')
   const isLive = status === 'live'
   const showPage = isLive || status === 'probing'
@@ -827,6 +835,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
           >
             <Ruler size={15} />
           </motion.button>
+          <Recorder live={isLive} onError={onError} />
           <AnimatePresence>{isLive && pageState?.loading && <motion.i key="load" className="pv-loading" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />}</AnimatePresence>
           <AnimatePresence>
             {addrError && (
@@ -861,7 +870,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
         </AnimatePresence>
 
         {/* The stage: rulers, frame, the page area the webview sits on, guides. */}
-        <div ref={stageRef} className={`pv-stage ${morphing ? 'pv-stage--morph' : ''} ${pickOn ? 'pv-stage--picking' : ''}`}>
+        <div ref={stageRef} className={`pv-stage ${morphing ? 'pv-stage--morph' : ''} ${pickOn ? 'pv-stage--picking' : ''} ${recording ? 'pv-stage--rec' : ''}`}>
           {rulers && showPage && <Rulers stageW={stage.w} stageH={stage.h} page={page} onRulerDown={guideDrag.fromRuler} />}
           {showPage && <DeviceFrame device={preview.device} page={page} />}
 

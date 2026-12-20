@@ -10,6 +10,7 @@ mod commands;
 mod devtools;
 mod preview;
 mod providers;
+mod recording;
 mod web;
 mod workspace;
 
@@ -510,19 +511,56 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The text fields of a Whisper request. With `words` (a recording's narration) Groq also sends
+/// word and segment timestamps.
+fn transcription_fields(model: String, prompt: Option<String>, words: bool) -> Vec<(&'static str, String)> {
+    let mut fields = vec![("model", model), ("response_format", "verbose_json".into()), ("temperature", "0".into())];
+    if let Some(p) = prompt {
+        fields.push(("prompt", p));
+    }
+    if words {
+        fields.push(("timestamp_granularities[]", "word".into()));
+        fields.push(("timestamp_granularities[]", "segment".into()));
+    }
+    fields
+}
+
+/// A timed transcript from Whisper's verbose JSON: `{ text, words, segments }`, times in seconds.
+fn timed_transcript(v: &Value) -> Value {
+    let time = |x: &Value, key: &str| x[key].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
+    let words: Vec<Value> = v["words"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| serde_json::json!({ "word": w["word"].as_str().unwrap_or_default().trim(), "start": time(w, "start"), "end": time(w, "end") }))
+        .collect();
+    let segments: Vec<Value> = v["segments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| serde_json::json!({ "text": s["text"].as_str().unwrap_or_default().trim(), "start": time(s, "start"), "end": time(s, "end") }))
+        .collect();
+    serde_json::json!({ "text": v["text"].as_str().unwrap_or_default().trim(), "words": words, "segments": segments })
+}
+
 /// Transcribes one recorded speech segment with Groq Whisper.
-/// The audio arrives as the raw invoke body; settings ride along as headers.
+/// The audio arrives as the raw invoke body; settings ride along as headers. `x-words: 1` (a
+/// recording's narration) returns `{ text, words, segments }` with timestamps.
 #[tauri::command]
 async fn transcribe(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> ApiResult<Value> {
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let words = header("x-words").is_some_and(|v| v.trim() == "1");
     // Speech to text runs on Groq Whisper.
-    let groq = target(&state, provider(Some("groq"))?)?;
+    let groq = match target(&state, provider(Some("groq"))?) {
+        Err(e) if words && e.status == 401 => return Err(api_err(412, "Voice needs a Groq key for transcription")),
+        other => other?,
+    };
     let tauri::ipc::InvokeBody::Raw(audio) = request.body() else {
         return Err(api_err(400, "Expected raw audio"));
     };
     if audio.is_empty() || audio.len() > 25 * 1024 * 1024 {
         return Err(api_err(400, "Audio segment is empty or too large"));
     }
-    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
     let mime = header("x-mime").unwrap_or_else(|| "audio/webm".into());
     let model = header("x-model").unwrap_or_else(|| "whisper-large-v3-turbo".into());
     let prompt = header("x-prompt").map(|p| percent_decode(&p)).filter(|p| !p.is_empty());
@@ -538,13 +576,9 @@ async fn transcribe(state: State<'_, AppState>, request: tauri::ipc::Request<'_>
         .file_name(format!("speech.{ext}"))
         .mime_str(mime.split(';').next().unwrap_or("audio/webm"))
         .map_err(|e| api_err(400, e.to_string()))?;
-    let mut form = reqwest::multipart::Form::new()
-        .part("file", file)
-        .text("model", model)
-        .text("response_format", "verbose_json")
-        .text("temperature", "0");
-    if let Some(p) = prompt {
-        form = form.text("prompt", p);
+    let mut form = reqwest::multipart::Form::new().part("file", file);
+    for (name, value) in transcription_fields(model, prompt, words) {
+        form = form.text(name, value);
     }
 
     let resp = state
@@ -560,7 +594,8 @@ async fn transcribe(state: State<'_, AppState>, request: tauri::ipc::Request<'_>
     if !(200..300).contains(&status) {
         return Err(api_err(status, upstream_message(status, &body)));
     }
-    serde_json::from_str(&body).map_err(|e| api_err(502, e.to_string()))
+    let reply: Value = serde_json::from_str(&body).map_err(|e| api_err(502, e.to_string()))?;
+    Ok(if words { timed_transcript(&reply) } else { reply })
 }
 
 /* ------------------------------------------------------------- splash --- */
@@ -638,6 +673,7 @@ pub fn run() {
         .manage(workspace::Workspaces::default())
         .manage(commands::Processes::default())
         .manage(preview::Preview::default())
+        .manage(recording::Recordings::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 preview::close(window.app_handle());
@@ -705,7 +741,16 @@ pub fn run() {
                 preview::preview_console,
                 preview::preview_pick,
                 preview::preview_state,
-                preview::find_dev_command
+                preview::find_dev_command,
+                recording::recording_start,
+                recording::recording_stop,
+                recording::recording_save_video,
+                recording::recording_frames,
+                recording::recording_timeline,
+                recording::recording_meta,
+                recording::recording_video,
+                recording::delete_recordings,
+                recording::recordings_usage
             ]);
             move |invoke| {
                 if !TRUSTED_WEBVIEWS.contains(&invoke.message.webview_ref().label()) {
@@ -721,7 +766,47 @@ pub fn run() {
             // Commands started from chats don't outlive the app. The job object in `Processes`
             // already sees to that (even on a crash); this also waits until they are gone.
             if let tauri::RunEvent::Exit = event {
+                // A recording still running is saved as it is.
+                recording::abort(app, recording::Reason::Closed);
                 app.state::<commands::Processes>().kill_all();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcription_form() {
+        let plain = transcription_fields("whisper-large-v3-turbo".into(), None, false);
+        assert_eq!(
+            plain,
+            [("model", "whisper-large-v3-turbo".to_string()), ("response_format", "verbose_json".into()), ("temperature", "0".into())]
+        );
+        let timed = transcription_fields("m".into(), Some("Altair".into()), true);
+        assert!(timed.contains(&("prompt", "Altair".to_string())));
+        let granularities: Vec<&str> = timed.iter().filter(|(k, _)| *k == "timestamp_granularities[]").map(|(_, v)| v.as_str()).collect();
+        assert_eq!(granularities, ["word", "segment"]);
+        assert!(timed.contains(&("response_format", "verbose_json".to_string())));
+    }
+
+    #[test]
+    fn timed_transcripts() {
+        let reply = serde_json::json!({
+            "text": " Look at this button. ",
+            "words": [{ "word": " Look", "start": 0.0, "end": 0.32 }, { "word": "this", "start": 0.5, "end": 0.7 }],
+            "segments": [{ "id": 0, "text": " Look at this button.", "start": 0.0, "end": 2.4, "avg_logprob": -0.2 }],
+            "x_groq": { "id": "req" }
+        });
+        assert_eq!(
+            timed_transcript(&reply),
+            serde_json::json!({
+                "text": "Look at this button.",
+                "words": [{ "word": "Look", "start": 0.0, "end": 0.32 }, { "word": "this", "start": 0.5, "end": 0.7 }],
+                "segments": [{ "text": "Look at this button.", "start": 0.0, "end": 2.4 }]
+            })
+        );
+        assert_eq!(timed_transcript(&serde_json::json!({ "text": "hi" })), serde_json::json!({ "text": "hi", "words": [], "segments": [] }));
+    }
 }
