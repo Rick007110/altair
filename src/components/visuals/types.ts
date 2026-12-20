@@ -28,3 +28,16 @@ export interface VisualProps {
   /** Offer a download (call again to replace it, or with null to remove it). */
   setDownload: (d: VisualDownload | null) => void
 }
+
+/** First lines that can only be a mermaid diagram (for a block the model forgot to label). */
+const MERMAID_START = /^\s*(flowchart|graph\s+(TD|TB|BT|LR|RL)|sequenceDiagram|stateDiagram(-v2)?|classDiagram|erDiagram|gantt|journey|pie(\s+title)?|mindmap|timeline|gitGraph|quadrantChart|xychart-beta|sankey-beta|block-beta)\b/
+
+/**
+ * Which visual a fenced block is, if any. Lenient, because models write labels like
+ * `mermaid:`, `Mermaid` or `{mermaid}`; an unlabeled block that starts like a diagram counts too.
+ */
+export function visualKind(lang: string | undefined, source: string): VisualKind | undefined {
+  const clean = (lang ?? '').toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, '')
+  if (clean) return VISUAL_LANGS[clean] ?? (clean === 'mmd' ? 'diagram' : undefined)
+  return MERMAID_START.test(source) ? 'diagram' : undefined
+}

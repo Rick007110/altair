@@ -5,7 +5,7 @@ import rehypeHighlight from 'rehype-highlight'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { CopyButton } from './bits'
 import { VisualBlock } from './visuals/VisualBlock'
-import { VISUAL_LANGS } from './visuals/types'
+import { visualKind, type VISUAL_LANGS } from './visuals/types'
 import { prepareMath, useMath } from './visuals/math'
 
 /** The raw markdown and whether it's still arriving, for blocks that need to know if they're complete. */
@@ -55,9 +55,11 @@ const components: Components = {
   pre({ node, children }) {
     const code = (node as HastNode | undefined)?.children?.find((c) => c.tagName === 'code')
     const cls = (code?.properties?.className as string[] | undefined) ?? []
-    const lang = cls.find((c) => c.startsWith('language-'))?.slice(9) ?? 'code'
-    const visual = VISUAL_LANGS[lang.toLowerCase()]
-    if (visual) return <Visual node={node as HastNode & Positioned} kind={visual} source={textOf(code).replace(/\n$/, '')} fallback={children} lang={lang} />
+    const tag = cls.find((c) => c.startsWith('language-'))?.slice(9)
+    const lang = tag ?? 'code'
+    const source = textOf(code).replace(/\n$/, '')
+    const visual = visualKind(tag, source)
+    if (visual) return <Visual node={node as HastNode & Positioned} kind={visual} source={source} fallback={children} lang={lang} />
     return (
       <div className="codeblock">
         <div className="codeblock__head">
