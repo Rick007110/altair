@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from 'motion/react'
 import { Ban, Check, ChevronDown, FileDiff, FilePlus2, Hand, ShieldQuestion, Wrench, X } from 'lucide-react'
-import type { ToolRun } from '../lib/types'
+import type { Attachment, ToolRun } from '../lib/types'
+import { useAttachmentUrl } from '../lib/attachments'
 import { plain, toolByName } from '../lib/tools'
 import { decide, useApproval, type Approval } from '../lib/approvals'
 import type { FilePreview } from '../lib/api'
@@ -163,6 +164,7 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
                 <span className="tool-card__kicker">{run.status === 'error' ? 'Error' : run.status === 'cancelled' ? 'Not run' : 'Result'}</span>
                 <pre className="tool-card__pre">{run.result}</pre>
               </div>
+              {run.images?.map((img) => <ToolImage key={img.id} image={img} />)}
             </div>
           </motion.div>
         )}
@@ -170,6 +172,20 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
     </motion.div>
   )
 })
+
+/** A picture a tool returned (a preview screenshot). */
+function ToolImage({ image }: { image: Attachment }) {
+  const { url, missing } = useAttachmentUrl(image.id)
+  if (missing) return null
+  return (
+    <div className="tool-card__section">
+      <span className="tool-card__kicker">{image.name}</span>
+      <div className="tool-card__shot" style={image.width && image.height ? { aspectRatio: `${image.width} / ${image.height}` } : undefined}>
+        {url && <motion.img src={url} alt={image.name} draggable={false} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25 }} />}
+      </div>
+    </div>
+  )
+}
 
 function statusText(s: ToolRun['status']) {
   return s === 'waiting' ? 'Waiting for your OK' : s === 'running' ? 'Running' : s === 'done' ? 'Done' : s === 'error' ? 'Failed' : 'Not run'

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { ChevronLeft, ChevronRight, EyeOff, FileCode2, FileText, ImageOff, ImagePlus, X } from 'lucide-react'
 import { extOf, formatBytes, useAttachmentUrl } from '../lib/attachments'
 import type { Attachment } from '../lib/types'
+import { useCoverPreview } from '../lib/previewCover'
 import './attachments.css'
 
 const pop = { type: 'spring', stiffness: 520, damping: 26 } as const
@@ -140,6 +141,8 @@ function AttachChip({ item, warn, onRemove }: { item: PendingAttachment; warn: b
    ========================================================================== */
 
 export function DropOverlay({ show, full }: { show: boolean; full: boolean }) {
+  // The native preview would sit on top of the overlay.
+  useCoverPreview(show, 200)
   return createPortal(
     <AnimatePresence>
       {show && (
@@ -288,7 +291,8 @@ function Thumb({ item, single, layoutId, more, onOpen }: { item: Attachment; sin
  * arrows switch. After switching, images slide instead (only the opened one has a thumbnail
  * to fly back to).
  */
-function Lightbox({ msgId, images, start, onClose }: { msgId: string; images: Attachment[]; start: number; onClose: () => void }) {
+export function Lightbox({ msgId, images, start, onClose }: { msgId: string; images: Attachment[]; start: number; onClose: () => void }) {
+  useCoverPreview(true, 280)
   const [index, setIndex] = useState(start)
   const [dir, setDir] = useState(0)
   /** Set as it closes, so the image knows to shrink away rather than slide. */
@@ -388,9 +392,9 @@ function Lightbox({ msgId, images, start, onClose }: { msgId: string; images: At
       >
         <span className="lightbox__name">{item.name}</span>
         <span className="lightbox__meta">
-          {item.width && item.height ? `${item.width} × ${item.height} · ` : ''}
-          {formatBytes(item.size)}
-          {many ? ` · ${index + 1} of ${images.length}` : ''}
+          {[item.width && item.height ? `${item.width} × ${item.height}` : '', item.size ? formatBytes(item.size) : '', many ? `${index + 1} of ${images.length}` : '']
+            .filter(Boolean)
+            .join(' · ')}
         </span>
       </motion.div>
 

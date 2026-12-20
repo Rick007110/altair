@@ -384,3 +384,74 @@ export const saveAttachment = (bytes: Uint8Array, mime: string, name: string) =>
 export const readAttachment = (id: string) => call<{ mime: string; data: string }>('read_attachment', { id })
 export const deleteAttachments = (ids: string[]) => (ids.length ? call<void>('delete_attachments', { ids }) : Promise.resolve())
 export const attachmentsUsage = () => call<{ count: number; bytes: number }>('attachments_usage')
+
+/* ---------- the design canvas: the preview webview (docs/CONTRACT-canvas.md §2) ---------- */
+
+/** A rect in the main window, in logical (CSS) pixels. */
+export interface PreviewRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** What `preview_state` returns and `preview://state` carries. */
+export interface PreviewPageState {
+  open: boolean
+  url: string
+  title: string
+  loading: boolean
+  canBack: boolean
+  canForward: boolean
+}
+
+/** The payload of `preview://picked`. */
+export interface PickedElement {
+  selector: string
+  tag: string
+  box: PreviewRect
+  html: string
+  styles: Record<string, string>
+  /** Null when the crop couldn't be taken. */
+  screenshot: { mime: string; data: string } | null
+}
+
+export interface PreviewShot {
+  mime: ImageMime
+  data: string
+  width: number
+  height: number
+}
+
+export interface PreviewInspect {
+  found: boolean
+  count: number
+  tag: string
+  box: PreviewRect
+  text: string
+  html: string
+  styles: Record<string, string>
+}
+
+export interface ConsoleEntry {
+  level: string
+  text: string
+  at: number
+}
+
+/** Creates the preview webview if needed and navigates it. 400 for an address that isn't local. */
+export const previewOpen = (url: string, bounds: PreviewRect, scale: number) => call<{ url: string }>('preview_open', { url, bounds, scale })
+/** Moves and resizes it; `scale` is the zoom factor; `visible: false` hides it. */
+export const previewBounds = (bounds: PreviewRect, scale: number, visible: boolean) => call<void>('preview_bounds', { bounds, scale, visible })
+export const previewNav = (a: { action: 'back' | 'forward' | 'reload' } | { url: string }) => call<{ url: string }>('preview_nav', a)
+export const previewClose = () => call<void>('preview_close')
+export const previewScreenshot = (a: { selector?: string; fullPage?: boolean } = {}) => call<PreviewShot>('preview_screenshot', a)
+export const previewClick = (a: { selector?: string; x?: number; y?: number }) => call<{ clicked: string }>('preview_click', a)
+export const previewType = (a: { text: string; selector?: string; submit?: boolean }) => call<void>('preview_type', a)
+export const previewScroll = (a: { x?: number; y?: number; selector?: string }) => call<{ scrollX: number; scrollY: number }>('preview_scroll', a)
+export const previewInspect = (selector: string) => call<PreviewInspect>('preview_inspect', { selector })
+export const previewConsole = (since?: number) => call<{ entries: ConsoleEntry[]; cursor: number }>('preview_console', { since })
+export const previewPick = (on: boolean) => call<void>('preview_pick', { on })
+export const previewState = () => call<PreviewPageState>('preview_state')
+/** The workspace's dev server command, from package.json and the lockfile; null when there is none. */
+export const findDevCommand = (root: string) => call<{ command: string; script: string } | null>('find_dev_command', { root })

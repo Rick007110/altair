@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Feather, FolderOpen, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
+import { Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
@@ -309,6 +309,17 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
             </ul>
 
             <FileMode auto={!value.askWrites} onChange={(auto) => onChange({ ...value, askWrites: !auto })} />
+
+            <div className="tool-group">
+              <MonitorSmartphone size={13} aria-hidden />
+              <span>In the preview</span>
+            </div>
+            <p className="field-help tool-group__help">Offered while the chat’s preview is open (Preview in the top bar). They never ask: they only act inside the local page.</p>
+            <ul className="tool-opts tool-opts--ws">
+              {IN_PREVIEW.map((t, i) => (
+                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + IN_WORKSPACE.length + i} onToggle={() => toggle(t.name)} />
+              ))}
+            </ul>
           </motion.div>
         )}
       </AnimatePresence>
@@ -316,8 +327,9 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
   )
 }
 
-const GENERAL = TOOLS.filter((t) => !t.workspace)
+const GENERAL = TOOLS.filter((t) => !t.workspace && !t.preview)
 const IN_WORKSPACE = TOOLS.filter((t) => t.workspace)
+const IN_PREVIEW = TOOLS.filter((t) => t.preview)
 
 function ToolOpt({ tool: t, on, index, onToggle }: { tool: Tool; on: boolean; index: number; onToggle: () => void }) {
   return (

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronDown, Cpu, Eye, Search, TriangleAlert } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState } from '../lib/types'
 import { prettyModel } from '../lib/storage'
+import { useCoverPreview } from '../lib/previewCover'
 import { providerMeta, providerOf, providerOrder, isLocalKeyMissing } from '../lib/providers'
 
 interface Props {
@@ -27,6 +28,8 @@ interface Group {
 
 export function ModelPicker({ models, providers, problems, value, onChange }: Props) {
   const [open, setOpen] = useState(false)
+  // The list can reach over the preview panel when the chat column is narrow.
+  useCoverPreview(open, 180)
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
   const root = useRef<HTMLDivElement>(null)

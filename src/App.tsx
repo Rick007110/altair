@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
-import { ArrowDown, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
+import { ArrowDown, MonitorSmartphone, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
-import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content } from './lib/api'
+import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
 import { activeTools, runTool, toolByName, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
-import { NEW_TITLE, uid, type Attachment, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
+import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
 import { attachmentIds, buildParts, removeAttachments } from './lib/attachments'
 import { Background } from './components/Background'
 import { Sidebar } from './components/Sidebar'
@@ -25,6 +25,10 @@ import { SetupScreen } from './components/SetupScreen'
 import { Orb } from './components/Orb'
 import { WorkspaceChip, folderName } from './components/WorkspaceChip'
 import { ProcessesButton, refreshProcesses } from './components/Processes'
+import { PreviewPanel } from './components/canvas/PreviewPanel'
+import { DEVICES, getPreviewLive, lastPreviewUrl, previewSystemLine, waitForPreview } from './lib/preview'
+import { pickName, pickParts } from './lib/picks'
+import { useCoverPreview } from './lib/previewCover'
 
 type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
 type Toast = { id: string; text: string }
@@ -64,6 +68,9 @@ function titleFromText(text: string) {
   return `${(space > TITLE_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s.,;:!?\-–—]+$/, '')}…`
 }
 
+/** A title for a message that has only picked elements. */
+const titleFromPicks = (picks: Pick[]) => titleFromText(`Picked ${picks.map(pickName).join(', ')}`) || 'Picked elements'
+
 /** A title for a message that has only files: their names (contract §5). */
 function titleFromFiles(files: Attachment[]) {
   const names = files.map((f) => f.name.replace(/\.[^.]+$/, ''))
@@ -71,14 +78,23 @@ function titleFromFiles(files: Attachment[]) {
   return titleFromText(joined) || 'Attachments'
 }
 
-/** A tool's outcome as the history message the model reads. */
-const toolResult = (t: ToolRun): ApiMessage => ({
-  role: 'tool',
-  tool_call_id: t.id,
-  name: t.name,
-  content: t.result ?? NOT_RUN,
-  ...(t.status === 'done' ? {} : { is_error: true }),
-})
+/** Said instead of a screenshot from an earlier reply (only the reply that took it sends the picture). */
+const OLD_IMAGE = "[The screenshot isn't repeated here. Take a new one to see the page as it is now.]"
+
+/**
+ * A tool's outcome as the history message the model reads. `images`: the image parts it
+ * returned during this reply; a saved round only has the files, so it gets a note instead.
+ */
+const toolResult = (t: ToolRun, images?: Part[]): ApiMessage => {
+  const text = t.result ?? NOT_RUN
+  const content: Content =
+    images?.length && t.status === 'done'
+      ? [{ type: 'text', text }, ...images]
+      : t.images?.length && t.status === 'done'
+        ? `${text}\n\n${OLD_IMAGE}`
+        : text
+  return { role: 'tool', tool_call_id: t.id, name: t.name, content, ...(t.status === 'done' ? {} : { is_error: true }) }
+}
 
 /** A saved round: the assistant's tool calls, then one result per call. */
 function roundToApi(r: Round): ApiMessage[] {
@@ -86,7 +102,7 @@ function roundToApi(r: Round): ApiMessage[] {
   if (!r.tools.length) return content.trim() ? [{ role: 'assistant', content }] : []
   return [
     { role: 'assistant', content, tool_calls: r.tools.map((t) => ({ id: t.id, name: t.name, arguments: t.args })) },
-    ...r.tools.map(toolResult),
+    ...r.tools.map((t) => toolResult(t)),
   ]
 }
 
@@ -103,6 +119,8 @@ export default function App() {
   settingsRef.current = settings
   /** The folder for the next new chat, until its first message creates it. */
   const [pendingWorkspace, setPendingWorkspace] = useState<string | undefined>(lastWorkspace)
+  /** The preview panel of the next new chat, until its first message creates it. */
+  const [pendingPreview, setPendingPreview] = useState<ChatPreview | undefined>(undefined)
   const [streaming, setStreaming] = useState<{ chatId: string; msgId: string } | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow())
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -131,6 +149,12 @@ export default function App() {
   }, [])
 
   const activeChat = chats.find((c) => c.id === activeId) ?? null
+  const preview = activeChat ? activeChat.preview : pendingPreview
+
+  // The native preview sits above all HTML: dialogs over it hide it while they're up.
+  useCoverPreview(settingsOpen, 320)
+  useCoverPreview(skillsOpen, 380)
+  useCoverPreview(sidebarOpen && isNarrow() && Boolean(preview))
 
   const toast = useCallback((text: string) => {
     const id = uid()
@@ -300,7 +324,7 @@ export default function App() {
    * `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills.
    * Async because attachments are read back (from the cache or Rust) to build the parts.
    */
-  const toApi = async (history: Msg[], withSkills = false, workspace?: string, light = false): Promise<ApiMessage[]> => {
+  const toApi = async (history: Msg[], withSkills = false, workspace?: string, light = false, preview?: ChatPreview, canSee = false): Promise<ApiMessage[]> => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
     // Static text, the same on every request, so cached and preserved thinking stay valid.
@@ -309,9 +333,13 @@ export default function App() {
     if (skillList) out.push({ role: 'system', content: skillList })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
     if (workspace) out.push({ role: 'system', content: workspaceLine(workspace) })
+    if (preview?.url) {
+      const width = getPreviewLive().viewportWidth || DEVICES[preview.device].width || 1280
+      out.push({ role: 'system', content: previewSystemLine(getPreviewLive().url || preview.url, preview.device, width) })
+    }
     // Every message's files are read at once; each lands back in its own message.
     const parts = await Promise.all(
-      history.map((m) => (m.role === 'user' && !m.error && m.attachments?.length ? buildParts(userText(m), m.attachments) : null)),
+      history.map((m) => (m.role === 'user' && !m.error && (m.attachments?.length || m.picks?.length) ? userParts(m, canSee) : null)),
     )
     history.forEach((m, i) => {
       if (m.error) return
@@ -326,6 +354,21 @@ export default function App() {
       if (typeof content === 'string' ? content.trim() : content.length) out.push({ role: 'user', content })
     })
     return out
+  }
+
+  /**
+   * A user message with files or picked elements as parts: the text, the files' text, the
+   * picks (selector, tag, HTML, styles), then the images (files first, then the crops). A
+   * model that can't see gets the picks without their crops.
+   */
+  const userParts = async (m: Msg, canSee: boolean): Promise<Part[]> => {
+    const text = userText(m)
+    const base: Part[] = m.attachments?.length ? await buildParts(text, m.attachments) : text.trim() ? [{ type: 'text', text }] : []
+    if (!m.picks?.length) return base
+    const picked = await pickParts(canSee ? m.picks : m.picks.map(({ attachmentId: _, ...p }) => p))
+    const at = base.findIndex((p) => p.type === 'image')
+    const cut = at < 0 ? base.length : at
+    return [...base.slice(0, cut), ...picked.texts, ...base.slice(cut), ...picked.images]
   }
 
   /**
@@ -393,16 +436,24 @@ export default function App() {
     )
 
   /** `workspace`: passed in because a chat created this instant isn't in `chatsRef` yet. */
-  const run = async (chatId: string, history: Msg[], msgId: string, workspace?: string) => {
+  const run = async (chatId: string, history: Msg[], msgId: string, workspace?: string, preview?: ChatPreview) => {
     const ac = new AbortController()
     abortRef.current = ac
     setStreaming({ chatId, msgId })
 
     const model = settings.model
     const light = lightFor(model)
-    // Light mode keeps only the workspace tools (and only when the chat has a folder): no
-    // general tools, no skills list. Without a folder it offers no tools at all.
-    const tools = activeTools(settings.tools, Boolean(workspace)).filter((t) => !light || toolByName(t.name)?.workspace)
+    const canSee = models.find((m) => m.id === model)?.vision === true
+    // The preview tools are offered while the chat's preview shows a page.
+    const previewOpen = Boolean(preview?.url)
+    // Light mode keeps only the workspace and preview tools (when the chat has a folder or an
+    // open preview): no general tools, no skills list. Without either it offers no tools at all.
+    const tools = activeTools(settings.tools, Boolean(workspace), previewOpen).filter((t) => {
+      const def = toolByName(t.name)
+      return !light || def?.workspace || def?.preview
+    })
+    // Image parts tools returned during this reply, by call id (saved rounds keep only files).
+    const toolImages = new Map<string, Part[]>()
     // Built in the try below (attachments are read back first).
     let base: ApiMessage[] = []
     // Allowed during this reply, so it holds even before the chat's state catches up.
@@ -497,7 +548,36 @@ export default function App() {
       })
     }
 
+    /** "Rate limit reached … try again in 6.3s": wait it out (up to a minute, 3 times) instead of failing. */
+    const rateWait = (e: unknown): number | null => {
+      const text = (e as Error)?.message ?? ''
+      if (!/rate limit|too many requests/i.test(text) || /request too large/i.test(text)) return null
+      const m = text.match(/try again in\s*(?:(\d+)m)?\s*([\d.]+)\s*(ms|s)\b/i)
+      const secs = m ? Number(m[1] ?? 0) * 60 + Number(m[2]) / (m[3].toLowerCase() === 'ms' ? 1000 : 1) : 10
+      return secs <= 60 ? secs : null
+    }
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        const t = window.setTimeout(resolve, ms)
+        ac.signal.addEventListener('abort', () => (window.clearTimeout(t), reject(new DOMException('Aborted', 'AbortError'))), { once: true })
+      })
+
     const turn = async (round: number) => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await sendFitting(round)
+        } catch (e) {
+          const wait = attempt < 3 && !ac.signal.aborted && !content && !reasoning && !live.length ? rateWait(e) : null
+          if (wait === null) throw e
+          const before = notice
+          patchMsg(chatId, msgId, { notice: `${before ? before + ' ' : ''}The provider's rate limit was reached; continuing in ${Math.ceil(wait)} s…` })
+          await sleep(Math.ceil(wait * 1000) + 500)
+          patchMsg(chatId, msgId, { notice: before })
+        }
+      }
+    }
+
+    const sendFitting = async (round: number) => {
       try {
         return await send(round)
       } catch (e) {
@@ -532,7 +612,7 @@ export default function App() {
     }
 
     try {
-      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), workspace, light)
+      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), workspace, light, previewOpen ? preview : undefined, canSee)
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
@@ -630,6 +710,14 @@ export default function App() {
                 if (allowed.has(tool)) return true
                 return Boolean(chatsRef.current.find((c) => c.id === chatId)?.allow?.includes(tool))
               },
+              chatId,
+              canSee,
+              preview: previewOpen
+                ? {
+                    device: () => chatsRef.current.find((c) => c.id === chatId)?.preview?.device ?? getPreviewLive().device,
+                    setDevice: (device) => setPreviewDevice(chatId, device),
+                  }
+                : undefined,
               output: (text) => {
                 if (finished || !text) return
                 const prev = runs[i].output ?? ''
@@ -641,7 +729,8 @@ export default function App() {
             let next: ToolRun
             try {
               const out = await runTool(r.name, r.args, ac.signal, ctx)
-              next = { ...r, status: out.ok ? 'done' : 'error', result: out.text, ms: performance.now() - t0 - waited }
+              next = { ...r, status: out.ok ? 'done' : 'error', result: out.text, ms: performance.now() - t0 - waited, ...(out.saved?.length ? { images: out.saved } : {}) }
+              if (out.images?.length) toolImages.set(r.id, out.images)
             } catch {
               next = { ...r, status: 'cancelled', result: NOT_RUN, ms: performance.now() - t0 - waited }
             }
@@ -657,7 +746,7 @@ export default function App() {
         )
         cancelAnimationFrame(outFrame)
         if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
-        for (const r of runs) extra.push(toolResult(r))
+        for (const r of runs) extra.push(toolResult(r, toolImages.get(r.id)))
       }
 
       const { stats } = result
@@ -677,8 +766,8 @@ export default function App() {
       // Titles ignore attachments; a message with only files is named after them.
       if (chat?.title === NEW_TITLE && firstUser) {
         if (firstUser.content.trim()) makeTitle(chatId, model, firstUser.content, splitThink(content).answer)
-        else if (firstUser.attachments?.length) {
-          const title = titleFromFiles(firstUser.attachments)
+        else if (firstUser.attachments?.length || firstUser.picks?.length) {
+          const title = firstUser.attachments?.length ? titleFromFiles(firstUser.attachments) : titleFromPicks(firstUser.picks!)
           setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title } : c)))
         }
       }
@@ -704,10 +793,18 @@ export default function App() {
     }
   }
 
-  const send = (text: string, skill?: string, attachments?: Attachment[]) => {
+  const send = (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[]) => {
     if (streaming || !settings.model) return
     const now = Date.now()
-    const userMsg: Msg = { id: uid(), role: 'user', content: text, skill, createdAt: now, ...(attachments?.length ? { attachments } : {}) }
+    const userMsg: Msg = {
+      id: uid(),
+      role: 'user',
+      content: text,
+      skill,
+      createdAt: now,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(picks?.length ? { picks } : {}),
+    }
     const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
 
     let chatId = activeId
@@ -718,12 +815,21 @@ export default function App() {
     } else {
       chatId = uid()
       history = [userMsg]
-      const chat: Chat = { id: chatId, title: NEW_TITLE, messages: [userMsg, asst], createdAt: now, updatedAt: now, workspace: pendingWorkspace }
+      const chat: Chat = {
+        id: chatId,
+        title: NEW_TITLE,
+        messages: [userMsg, asst],
+        createdAt: now,
+        updatedAt: now,
+        workspace: pendingWorkspace,
+        ...(pendingPreview ? { preview: pendingPreview } : {}),
+      }
       setChats((cs) => [chat, ...cs])
       setActiveId(chatId)
+      setPendingPreview(undefined)
     }
     pinned.current = true
-    run(chatId!, history, asst.id, activeChat ? activeChat.workspace : pendingWorkspace)
+    run(chatId!, history, asst.id, activeChat ? activeChat.workspace : pendingWorkspace, activeChat ? activeChat.preview : pendingPreview)
   }
 
   const regenerate = () => {
@@ -735,7 +841,7 @@ export default function App() {
     const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: Date.now() }
     setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, messages: [...history, asst], updatedAt: Date.now() } : c)))
     pinned.current = true
-    run(activeChat.id, history, asst.id, activeChat.workspace)
+    run(activeChat.id, history, asst.id, activeChat.workspace, activeChat.preview)
   }
 
   const stop = () => abortRef.current?.abort()
@@ -748,9 +854,27 @@ export default function App() {
     setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, workspace: path, allow: path === c.workspace ? c.allow : undefined } : c)))
   }
 
+  /** Opens, changes or (with undefined) closes the preview of the open chat, or of the next new one. */
+  const setPreview = (next: ChatPreview | undefined) => {
+    if (!activeChat) return setPendingPreview(next)
+    setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, preview: next } : c)))
+  }
+
+  const togglePreview = () => setPreview(preview ? undefined : { url: lastPreviewUrl(), device: 'desktop' })
+
+  /** preview_set_device: the chat's device changes, then wait until the page has its new size. */
+  const setPreviewDevice = async (chatId: string, device: PreviewDevice) => {
+    setChats((cs) => cs.map((c) => (c.id === chatId && c.preview ? { ...c, preview: { ...c.preview, device } } : c)))
+    await waitForPreview((s) => s.device === device, 1500)
+    await waitForPreview((s) => s.visible || !s.open, 1500)
+    // A moment for the page to lay itself out at the new width.
+    await new Promise((r) => window.setTimeout(r, 250))
+  }
+
   const newChat = useCallback(() => {
     setActiveId(null)
     setPendingWorkspace(lastWorkspace())
+    setPendingPreview(undefined)
     if (isNarrow()) setSidebarOpen(false)
     requestAnimationFrame(() => composer.current?.focus())
   }, [])
@@ -793,7 +917,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className={`app ${settings.effects ? '' : 'no-fx'} ${isStreaming ? 'is-streaming' : ''}`}>
+      <div className={`app ${settings.effects ? '' : 'no-fx'} ${isStreaming ? 'is-streaming' : ''} ${preview && status === 'ok' ? 'app--preview' : ''}`}>
         {settings.effects && <Background energized={isStreaming || listening} />}
 
         {/* Frameless window, so we draw our own title bar bits. */}
@@ -890,6 +1014,18 @@ export default function App() {
                   />
                   <div className="topbar__spacer" data-tauri-drag-region />
                   <ProcessesButton />
+                  <motion.button
+                    type="button"
+                    className={`pv-toggle ${preview ? 'pv-toggle--on' : ''}`}
+                    onClick={togglePreview}
+                    aria-pressed={Boolean(preview)}
+                    title={preview ? 'Close the preview' : 'Preview a local web app beside the chat'}
+                    whileTap={{ scale: 0.94 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                  >
+                    <MonitorSmartphone size={15} strokeWidth={2.1} aria-hidden />
+                    <span className="pv-toggle__label">Preview</span>
+                  </motion.button>
                   <span className="topbar__beam" aria-hidden />
                 </header>
 
@@ -964,6 +1100,21 @@ export default function App() {
                   }
                 />
               </main>
+
+              <AnimatePresence>
+                {preview && (
+                  <PreviewPanel
+                    key="preview"
+                    preview={preview}
+                    chatKey={activeId ?? 'new'}
+                    workspace={activeChat ? activeChat.workspace : pendingWorkspace}
+                    onChange={setPreview}
+                    onClose={() => setPreview(undefined)}
+                    onError={toast}
+                    onPicked={() => composer.current?.focus()}
+                  />
+                )}
+              </AnimatePresence>
 
               <AnimatePresence>
                 {settingsOpen && (

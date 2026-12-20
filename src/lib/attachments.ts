@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, deleteAttachments, readAttachment, saveAttachment, type ImageMime, type Part } from './api'
 import { noteImageSize } from './budget'
-import type { Attachment } from './types'
+import type { Attachment, Msg } from './types'
 
 /*
  * Attachments (docs/CONTRACT-attachments.md §5): the UI shrinks images, reads text files,
@@ -196,7 +196,13 @@ export function removeAttachments(ids: string[]) {
   void deleteAttachments(unique).catch(() => {})
 }
 
-export const attachmentIds = (messages: { attachments?: Attachment[] }[]) => messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? [])
+/** Every file a chat's messages keep: attachments, the crops of picked elements and tool screenshots. */
+export const attachmentIds = (messages: Msg[]) =>
+  messages.flatMap((m) => [
+    ...(m.attachments?.map((a) => a.id) ?? []),
+    ...(m.picks?.flatMap((p) => (p.attachmentId ? [p.attachmentId] : [])) ?? []),
+    ...(m.rounds?.flatMap((r) => r.tools.flatMap((t) => t.images?.map((a) => a.id) ?? [])) ?? []),
+  ])
 
 /* ---------- base64 ---------- */
 
@@ -207,7 +213,7 @@ export function toBase64(bytes: Uint8Array) {
   return btoa(out)
 }
 
-function fromBase64(data: string) {
+export function fromBase64(data: string) {
   const bin = atob(data)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)

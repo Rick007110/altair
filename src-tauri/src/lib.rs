@@ -7,6 +7,8 @@
 mod attachments;
 mod claude;
 mod commands;
+mod devtools;
+mod preview;
 mod providers;
 mod web;
 mod workspace;
@@ -578,7 +580,9 @@ async fn reveal(app: AppHandle) {
         let _ = s.eval("window.outro && window.outro()");
         tokio::time::sleep(OUTRO).await;
     }
-    if let Some(main) = app.get_webview_window("main") {
+    // The window, not the webview window: once the preview is a child webview of it, the main
+    // window is no longer a single-webview window and `get_webview_window` won't find it.
+    if let Some(main) = app.get_window("main") {
         let _ = main.show();
         let _ = main.set_focus();
     }
@@ -595,6 +599,10 @@ async fn app_ready(app: AppHandle) {
 
 /* ---------------------------------------------------------------- run --- */
 
+/// Webviews that may call Altair's commands. The preview (a page from a local dev server) is not
+/// one of them: it gets no IPC bridge at all (see `preview.rs`), and this refuses it regardless.
+const TRUSTED_WEBVIEWS: &[&str] = &["main", "splash"];
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Ok(store) = windows_native_keyring_store::Store::new() {
@@ -603,7 +611,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(main) = app.get_webview_window("main") {
+            if let Some(main) = app.get_window("main") {
                 let _ = main.unminimize();
                 let _ = main.show();
                 let _ = main.set_focus();
@@ -629,6 +637,12 @@ pub fn run() {
         })
         .manage(workspace::Workspaces::default())
         .manage(commands::Processes::default())
+        .manage(preview::Preview::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                preview::close(window.app_handle());
+            }
+        })
         .setup(|app| {
             if let Ok(dir) = app.path().app_config_dir() {
                 let path = dir.join("providers.json");
@@ -647,38 +661,60 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            list_providers,
-            list_models,
-            test_provider,
-            set_provider,
-            set_key,
-            clear_key,
-            chat_stream,
-            cancel_chat,
-            fetch_url,
-            transcribe,
-            app_ready,
-            attachments::save_attachment,
-            attachments::read_attachment,
-            attachments::delete_attachments,
-            attachments::attachments_usage,
-            workspace::pick_workspace,
-            workspace::workspace_info,
-            workspace::list_files,
-            workspace::read_file,
-            workspace::search_files,
-            workspace::preview_write,
-            workspace::preview_edit,
-            workspace::apply_write,
-            workspace::apply_edit,
-            commands::run_command,
-            commands::cancel_command,
-            commands::command_output,
-            commands::list_processes,
-            commands::process_log,
-            commands::remove_process
-        ])
+        .invoke_handler({
+            let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+                list_providers,
+                list_models,
+                test_provider,
+                set_provider,
+                set_key,
+                clear_key,
+                chat_stream,
+                cancel_chat,
+                fetch_url,
+                transcribe,
+                app_ready,
+                attachments::save_attachment,
+                attachments::read_attachment,
+                attachments::delete_attachments,
+                attachments::attachments_usage,
+                workspace::pick_workspace,
+                workspace::workspace_info,
+                workspace::list_files,
+                workspace::read_file,
+                workspace::search_files,
+                workspace::preview_write,
+                workspace::preview_edit,
+                workspace::apply_write,
+                workspace::apply_edit,
+                commands::run_command,
+                commands::cancel_command,
+                commands::command_output,
+                commands::list_processes,
+                commands::process_log,
+                commands::remove_process,
+                preview::preview_open,
+                preview::preview_bounds,
+                preview::preview_nav,
+                preview::preview_close,
+                preview::preview_screenshot,
+                preview::preview_click,
+                preview::preview_type,
+                preview::preview_scroll,
+                preview::preview_inspect,
+                preview::preview_console,
+                preview::preview_pick,
+                preview::preview_state,
+                preview::find_dev_command
+            ]);
+            move |invoke| {
+                if !TRUSTED_WEBVIEWS.contains(&invoke.message.webview_ref().label()) {
+                    invoke.resolver.reject("Not allowed");
+                    return true;
+                }
+                commands(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Altair")
         .run(|app, event| {

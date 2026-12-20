@@ -32,7 +32,39 @@ export interface Msg {
   rounds?: Round[]
   /** User messages: files sent with it. Only these details are saved; the bytes live in Rust. */
   attachments?: Attachment[]
+  /** User messages: elements picked in the preview (docs/CONTRACT-canvas.md §3), numbered from 1. */
+  picks?: Pick[]
   createdAt: number
+}
+
+/** The preview's device sizes (docs/CONTRACT-canvas.md §1). */
+export type PreviewDevice = 'desktop' | 'laptop' | 'tablet' | 'mobile'
+
+/** A chat's preview panel: open when set. */
+export interface ChatPreview {
+  /** The local address it shows ('' until one is entered or a dev server prints one). */
+  url: string
+  device: PreviewDevice
+}
+
+/**
+ * An element picked in the preview. The crop is an attachment file (`attachmentId`); the
+ * rest is what the page said about it. `box`, `mime`, `width` and `height` are extras for
+ * the chip and the token budget.
+ */
+export interface Pick {
+  n: number
+  selector: string
+  tag: string
+  /** Outer HTML, trimmed to 2 KB. */
+  html: string
+  /** Key computed styles. */
+  styles: Record<string, string>
+  attachmentId?: string
+  box?: { x: number; y: number; width: number; height: number }
+  mime?: string
+  width?: number
+  height?: number
 }
 
 /** A file sent with a message (docs/CONTRACT-attachments.md §5). `id` names the file Rust keeps. */
@@ -63,6 +95,8 @@ export interface ToolRun {
   streaming?: boolean
   /** Live command output while it runs (in memory during a reply only). */
   output?: string
+  /** Images the tool returned (preview screenshots), kept as attachment files. */
+  images?: Attachment[]
 }
 
 /** One model turn that asked for tools: its text, its thinking and the calls it made. */
@@ -92,6 +126,8 @@ export interface Chat {
   workspace?: string
   /** Tools the user allowed for the whole chat ("Allow for this chat"). */
   allow?: string[]
+  /** The preview panel, when it's open for this chat. */
+  preview?: ChatPreview
 }
 
 export interface ModelInfo {

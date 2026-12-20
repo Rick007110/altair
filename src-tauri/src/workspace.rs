@@ -649,7 +649,8 @@ pub struct Picked {
 pub async fn pick_workspace(app: AppHandle, ws: State<'_, Workspaces>) -> ApiResult<Option<Picked>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().set_title("Choose a workspace folder");
-    if let Some(main) = app.get_webview_window("main") {
+    // The window, not the webview window: with the preview open the main window has two webviews.
+    if let Some(main) = app.get_window("main") {
         dialog = dialog.set_parent(&main);
     }
     dialog.pick_folder(move |folder| {

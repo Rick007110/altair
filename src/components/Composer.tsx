@@ -7,7 +7,9 @@ import { dictationSupported, useDictation } from '../lib/dictation'
 import { MicButton, VoiceWave } from './Voice'
 import { ComposerAttachments, DropOverlay, type PendingAttachment } from './Attachments'
 import { MAX_ATTACHMENTS, MAX_TEXT_BYTES, formatBytes, kindOf, prepareImage, readTextFile, removeAttachments, storeAttachment } from '../lib/attachments'
-import { uid, type Attachment } from '../lib/types'
+import { uid, type Attachment, type Pick } from '../lib/types'
+import { picksSettled, removePick, takePicks, usePendingPicks } from '../lib/picks'
+import { ComposerPicks } from './canvas/Picks'
 
 export interface ComposerHandle {
   focus: () => void
@@ -20,7 +22,7 @@ interface Props {
   /** Why dictation can't be used right now (e.g. no Groq key); disables the mic. */
   dictationBlocked?: string
   /** `skill`: the name of a skill picked with "/" for this message. */
-  onSend: (text: string, skill?: string, attachments?: Attachment[]) => void
+  onSend: (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[]) => void
   /** Opens the Skills panel (from the "/" menu when there's nothing to pick). */
   onOpenSkills?: () => void
   onStop: () => void
@@ -69,6 +71,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 ) {
   const [text, setText] = useState('')
   const att = useAttachments(onError)
+  // Elements picked in the preview wait here as numbered chips.
+  const picks = usePendingPicks()
+  const picksRef = useRef(picks)
+  picksRef.current = picks
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   /** Send was pressed while files were still saving. */
@@ -155,7 +161,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     return () => cancelAnimationFrame(frame)
   }, [dict.state, dict.level])
 
-  const hasContent = text.trim().length > 0 || att.items.length > 0
+  const hasContent = text.trim().length > 0 || att.items.length > 0 || picks.length > 0
   const canSend = hasContent && !streaming && !disabled && !waitingUpload
 
   const submit = useCallback(async () => {
@@ -166,19 +172,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       return
     }
     if (waitingRef.current || streaming || disabled) return
-    if (!textRef.current.trim() && !att.itemsRef.current.length) return
-    // Send waits for files that are still being saved.
-    if (att.itemsRef.current.some((a) => a.status === 'saving')) {
+    if (!textRef.current.trim() && !att.itemsRef.current.length && !picksRef.current.length) return
+    // Send waits for files (and picked elements' crops) that are still being saved.
+    if (att.itemsRef.current.some((a) => a.status === 'saving') || picksRef.current.some((p) => p.status === 'saving')) {
       waitingRef.current = true
       setWaitingUpload(true)
-      await att.settled()
+      await Promise.all([att.settled(), picksSettled()])
       waitingRef.current = false
       setWaitingUpload(false)
     }
-    const files = att.take()
     const body = textRef.current.trim()
-    if (!body && !files.length) return
-    onSend(body, pickedRef.current?.name, files.length ? files : undefined)
+    if (!body && !att.itemsRef.current.length && !picksRef.current.length) return
+    const files = att.take()
+    const picked = takePicks()
+    if (!body && !files.length && !picked.length) return
+    onSend(body, pickedRef.current?.name, files.length ? files : undefined, picked.length ? picked : undefined)
     setPicked(null)
     setText('')
     setChunks([])
@@ -389,6 +397,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         </AnimatePresence>
 
         <ComposerAttachments items={att.items} onRemove={att.remove} visionWarning={!canSee} />
+        <ComposerPicks items={picks} onRemove={removePick} />
         {picked && (
           <div className="skill-chip-row">
             <SkillChip skill={picked} onRemove={() => setPicked(null)} />

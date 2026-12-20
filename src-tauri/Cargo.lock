@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anthropic",
  "base64 0.23.1",
@@ -1587,6 +1587,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
+ "webview2-com",
+ "windows-core",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
 ]

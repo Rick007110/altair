@@ -11,6 +11,7 @@ import { CopyButton, CountUp } from './bits'
 import { skillLook } from '../lib/skillGallery'
 import { findSkill, getSkills } from '../lib/skills'
 import { MessageAttachments } from './Attachments'
+import { MessagePicks } from './canvas/Picks'
 import './skills/skillMenu.css'
 
 const spring = { type: 'spring', stiffness: 380, damping: 30 } as const
@@ -51,6 +52,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
       >
         {msg.skill && <SkillTag name={msg.skill} />}
         {msg.attachments?.length ? <MessageAttachments msgId={msg.id} items={msg.attachments} /> : null}
+        {msg.picks?.length ? <MessagePicks msgId={msg.id} picks={msg.picks} /> : null}
         {msg.content && <div className="bubble">{msg.content}</div>}
         {msg.content && (
           <div className="msg__actions msg__actions--user">
