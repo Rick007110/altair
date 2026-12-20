@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Plug, RefreshCw, Shapes, Sparkles, Thermometer, Trash, Wrench, X } from 'lucide-react'
+import { FolderOpen, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
 import { EffortControl } from './EffortControl'
-import { USER_TOOLS as TOOLS } from '../lib/tools'
+import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
+import './workspace.css'
 
 interface Props {
   settings: Settings
@@ -256,40 +257,122 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
         {value.enabled && (
           <motion.div key="tools" className="swap" {...swap}>
             <ul className="tool-opts">
-            {TOOLS.map((t, i) => {
-              const on = !value.off.includes(t.name)
-              return (
-                <motion.li
-                  key={t.name}
-                  className={`tool-opt ${on ? 'tool-opt--on' : ''}`}
-                  style={{ '--tone': t.tone } as React.CSSProperties}
-                  initial={{ opacity: 0, x: 18, filter: 'blur(6px)' }}
-                  animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-                  exit={{ opacity: 0, x: -12, filter: 'blur(6px)' }}
-                  transition={{ type: 'spring', stiffness: 380, damping: 30, delay: 0.05 + i * 0.05 }}
-                >
-                  <motion.span
-                    className="tool-opt__icon"
-                    initial={false}
-                    animate={{ scale: on ? 1 : 0.88, rotate: on ? 0 : -12 }}
-                    transition={{ type: 'spring', stiffness: 500, damping: 18 }}
-                    aria-hidden
-                  >
-                    <t.icon size={15} strokeWidth={2.2} />
-                  </motion.span>
-                  <span className="tool-opt__text">
-                    <span className="tool-opt__name">{t.title}</span>
-                    <span className="tool-opt__blurb">{t.blurb}</span>
-                  </span>
-                  <Switch small on={on} label={t.title} onToggle={() => toggle(t.name)} />
-                </motion.li>
-              )
-            })}
+              {GENERAL.map((t, i) => (
+                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={i} onToggle={() => toggle(t.name)} />
+              ))}
             </ul>
+
+            <div className="tool-group">
+              <FolderOpen size={13} aria-hidden />
+              <span>In your workspace folder</span>
+            </div>
+            <p className="field-help tool-group__help">Offered when the chat has a folder (pick one above the message box).</p>
+            <ul className="tool-opts tool-opts--ws">
+              {IN_WORKSPACE.map((t, i) => (
+                <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + i} onToggle={() => toggle(t.name)} />
+              ))}
+            </ul>
+
+            <FileMode auto={!value.askWrites} onChange={(auto) => onChange({ ...value, askWrites: !auto })} />
           </motion.div>
         )}
       </AnimatePresence>
     </>
+  )
+}
+
+const GENERAL = TOOLS.filter((t) => !t.workspace)
+const IN_WORKSPACE = TOOLS.filter((t) => t.workspace)
+
+function ToolOpt({ tool: t, on, index, onToggle }: { tool: Tool; on: boolean; index: number; onToggle: () => void }) {
+  return (
+    <motion.li
+      className={`tool-opt ${on ? 'tool-opt--on' : ''}`}
+      style={{ '--tone': t.tone } as React.CSSProperties}
+      initial={{ opacity: 0, x: 18, filter: 'blur(6px)' }}
+      animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+      exit={{ opacity: 0, x: -12, filter: 'blur(6px)' }}
+      transition={{ type: 'spring', stiffness: 380, damping: 30, delay: 0.05 + index * 0.04 }}
+    >
+      <motion.span
+        className="tool-opt__icon"
+        initial={false}
+        animate={{ scale: on ? 1 : 0.88, rotate: on ? 0 : -12 }}
+        transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+        aria-hidden
+      >
+        <t.icon size={15} strokeWidth={2.2} />
+      </motion.span>
+      <span className="tool-opt__text">
+        <span className="tool-opt__name">{t.title}</span>
+        <span className="tool-opt__blurb">{t.blurb}</span>
+      </span>
+      <Switch small on={on} label={t.title} onToggle={onToggle} />
+    </motion.li>
+  )
+}
+
+const MODES = [
+  { auto: false, label: 'Ask before changes', icon: ShieldCheck },
+  { auto: true, label: 'Auto', icon: Zap },
+] as const
+
+/** Ask (writes and edits show a card) or Auto (they just run). Commands always ask. */
+function FileMode({ auto, onChange }: { auto: boolean; onChange: (auto: boolean) => void }) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
+    e.preventDefault()
+    const next = !auto
+    onChange(next)
+    buttons.current[next ? 1 : 0]?.focus()
+  }
+  return (
+    <div className="file-mode">
+      <div className="field-label" id="file-mode-label">
+        File changes
+      </div>
+      <div className={`file-mode__seg ${auto ? 'file-mode__seg--auto' : ''}`} role="radiogroup" aria-labelledby="file-mode-label" onKeyDown={onKeyDown}>
+        {MODES.map((m, i) => {
+          const on = m.auto === auto
+          return (
+            <button
+              key={m.label}
+              ref={(el) => {
+                buttons.current[i] = el
+              }}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              tabIndex={on ? 0 : -1}
+              className={`file-mode__opt ${on ? 'file-mode__opt--on' : ''}`}
+              onClick={() => onChange(m.auto)}
+            >
+              {on && <motion.span layoutId="file-mode-glow" className="file-mode__glow" transition={{ type: 'spring', stiffness: 520, damping: 38 }} />}
+              <m.icon size={14} aria-hidden />
+              <span>{m.label}</span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="file-mode__help" aria-live="polite">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.p
+            key={String(auto)}
+            className={auto ? 'file-mode__warn' : undefined}
+            initial={{ opacity: 0, y: 8, filter: 'blur(6px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, y: -8, filter: 'blur(6px)' }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {auto && <TriangleAlert size={13} aria-hidden />}
+            {auto
+              ? 'Auto lets the AI create and change files in the workspace folder without asking. Commands still always ask.'
+              : 'Reading runs freely; each write or edit shows you the change first. Commands always ask.'}
+          </motion.p>
+        </AnimatePresence>
+      </div>
+    </div>
   )
 }
 

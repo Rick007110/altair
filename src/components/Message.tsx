@@ -58,6 +58,8 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
   }
 
   const rounds = msg.rounds ?? []
+  // A card is waiting on the user, not on the model.
+  const waiting = rounds.some((r) => r.tools.some((t) => t.status === 'waiting'))
   const inline = splitThink(msg.content)
   const reasoning = (msg.reasoning ?? '') + inline.think
   const answer = inline.answer
@@ -106,7 +108,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
                 <i />
                 <i />
               </span>
-              <span className="shimmer-text">{rounds.length ? 'Reading the results…' : 'Thinking…'}</span>
+              <span className="shimmer-text">{waiting ? 'Waiting for your OK…' : rounds.length ? 'Reading the results…' : 'Thinking…'}</span>
             </motion.div>
           )}
         </AnimatePresence>

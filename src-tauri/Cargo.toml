@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "0.1.0"
+version = "0.2.0"
 description = "Altair, an animated AI chat app"
 edition = "2024"
 rust-version = "1.94.1"
@@ -18,7 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 tauri = { version = "2.13.1", features = [] }
 reqwest = { version = "0.13.5", default-features = false, features = ["stream", "json", "rustls", "multipart"] }
 futures-util = "0.3.34"
-tokio = { version = "1.54.2", features = ["macros", "sync", "time", "net"] }
+tokio = { version = "1.54.2", features = ["macros", "sync", "time", "net", "rt", "process", "io-util"] }
 # Page text in the charset the page declares (fetch_url).
 encoding_rs = "0.8.44"
 keyring-core = "1.1.0"
@@ -29,6 +29,14 @@ tauri-plugin-opener = "2.7.3"
 anthropic = { version = "0.3.0", default-features = false, features = ["rustls"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# Workspace folders and file tools: the folder picker, gitignore-aware walking, search, hashes,
+# and canonical paths without the \\?\ prefix.
+tauri-plugin-dialog = "2"
+ignore = "0.4"
+globset = "0.4"
+regex = "1"
+sha2 = "0.11"
+dunce = "1"
 
 [dev-dependencies]
 # The SDK's mock HTTP client for unit tests.

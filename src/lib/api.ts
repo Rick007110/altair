@@ -267,3 +267,79 @@ export function splitThink(content: string): { think: string; answer: string; th
   if (end === -1) return { think: trimmed.slice(7), answer: '', thinking: true }
   return { think: trimmed.slice(7, end), answer: trimmed.slice(end + 8).trimStart(), thinking: false }
 }
+
+/* ---------- workspace, files and commands (docs/CONTRACT-workspace.md) ---------- */
+
+export interface WorkspaceInfo {
+  path: string
+  name: string
+  exists?: boolean
+}
+
+/** Opens the folder dialog (in Rust, which keeps the list of allowed folders). */
+export const pickWorkspace = () => call<WorkspaceInfo | null>('pick_workspace')
+export const workspaceInfo = (root: string) => call<WorkspaceInfo>('workspace_info', { root })
+
+export interface TextResult {
+  text: string
+  truncated: boolean
+  lines?: number
+  matches?: number
+}
+export const listFiles = (root: string, a: { path?: string; depth?: number }) => call<TextResult>('list_files', { root, ...a })
+export const readFile = (root: string, a: { path: string; offset?: number; limit?: number }) => call<TextResult>('read_file', { root, ...a })
+export const searchFiles = (root: string, a: { query: string; path?: string; regex?: boolean; glob?: string }) =>
+  call<TextResult>('search_files', { root, ...a })
+
+export interface FilePreview {
+  path: string
+  exists: boolean
+  old: string | null
+  new: string
+  hash: string | null
+}
+export interface Written {
+  path: string
+  bytes: number
+  created: boolean
+}
+export type EditArgs = { path: string; oldText: string; newText: string; replaceAll?: boolean }
+export const previewWrite = (root: string, a: { path: string; content: string }) => call<FilePreview>('preview_write', { root, ...a })
+export const previewEdit = (root: string, a: EditArgs) => call<FilePreview>('preview_edit', { root, ...a })
+export const applyWrite = (root: string, a: { path: string; content: string; hash: string | null }) => call<Written>('apply_write', { root, ...a })
+export const applyEdit = (root: string, a: EditArgs & { hash: string | null }) => call<Written>('apply_edit', { root, ...a })
+
+export type CmdEvent = { type: 'out'; text: string } | { type: 'exit'; code: number | null }
+export interface CmdResult {
+  id: string
+  output: string
+  code: number | null
+  running: boolean
+  timedOut: boolean
+  truncated: boolean
+}
+export async function runCommand(
+  root: string,
+  a: { id: string; command: string; cwd?: string; timeout?: number; background?: boolean },
+  onOut: (text: string) => void,
+) {
+  const channel = new Channel<CmdEvent>()
+  channel.onmessage = (e) => {
+    if (e.type === 'out') onOut(e.text)
+  }
+  return call<CmdResult>('run_command', { root, ...a, onEvent: channel })
+}
+export const cancelCommand = (id: string) => call<void>('cancel_command', { id }).catch(() => {})
+export const commandOutput = (id: string) => call<{ output: string; running: boolean; code: number | null; truncated: boolean }>('command_output', { id })
+
+export interface ProcessInfo {
+  id: string
+  command: string
+  cwd: string
+  running: boolean
+  code: number | null
+  startedAt: number
+}
+export const listProcesses = () => call<ProcessInfo[]>('list_processes')
+export const processLog = (id: string) => call<{ output: string; running: boolean; code: number | null }>('process_log', { id })
+export const removeProcess = (id: string) => call<void>('remove_process', { id })

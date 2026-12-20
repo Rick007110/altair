@@ -11,7 +11,7 @@ export const defaultSettings: Settings = {
   effort: 'medium',
   systemPrompt: '',
   effects: true,
-  tools: { enabled: true, off: [] },
+  tools: { enabled: true, off: [], askWrites: true },
   visuals: true,
 }
 
@@ -22,18 +22,20 @@ function readTools(v: unknown): ToolSettings {
   return {
     enabled: typeof t.enabled === 'boolean' ? t.enabled : true,
     off: Array.isArray(t.off) ? t.off.filter((x): x is string => typeof x === 'string') : [],
+    askWrites: typeof t.askWrites === 'boolean' ? t.askWrites : true,
   }
 }
 
-/** A tool still "running" in storage never finished (the page closed mid-reply). */
+/** A tool still "running" or "waiting" in storage never finished (the app closed mid-reply). */
 const NOT_RUN = 'Not run: the reply was stopped.'
 function settle(m: Msg): Msg {
-  if (!m.rounds?.some((r) => r.tools.some((t) => t.status === 'running'))) return m
+  const open = (s: string) => s === 'running' || s === 'waiting'
+  if (!m.rounds?.some((r) => r.tools.some((t) => open(t.status)))) return m
   return {
     ...m,
     rounds: m.rounds.map((r) => ({
       ...r,
-      tools: r.tools.map(({ streaming: _, ...t }) => (t.status === 'running' ? { ...t, status: 'cancelled' as const, result: t.result ?? NOT_RUN } : t)),
+      tools: r.tools.map(({ streaming: _, output: __, ...t }) => (open(t.status) ? { ...t, status: 'cancelled' as const, result: t.result ?? NOT_RUN } : t)),
     })),
   }
 }
@@ -110,4 +112,12 @@ export function prettyModel(id: string) {
     if (m) return `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
   }
   return model.split('/').pop() ?? model
+}
+
+/** The folder picked last; new chats start with it. */
+const WORKSPACE_KEY = 'harness.workspace'
+export const lastWorkspace = () => localStorage.getItem(WORKSPACE_KEY) || undefined
+export const rememberWorkspace = (path: string | undefined) => {
+  if (path) localStorage.setItem(WORKSPACE_KEY, path)
+  else localStorage.removeItem(WORKSPACE_KEY)
 }

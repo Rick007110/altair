@@ -5,8 +5,10 @@
 //! provider-neutral events (see `providers.rs`) over a Tauri channel.
 
 mod claude;
+mod commands;
 mod providers;
 mod web;
+mod workspace;
 
 use std::{
     collections::HashMap,
@@ -578,6 +580,8 @@ pub fn run() {
         // Updates come from GitHub Releases, signed with the key in tauri.conf.json (plugins.updater).
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // The workspace folder picker (opened from Rust only).
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
@@ -590,6 +594,8 @@ pub fn run() {
             started: Instant::now(),
             revealed: AtomicBool::new(false),
         })
+        .manage(workspace::Workspaces::default())
+        .manage(commands::Processes::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_config_dir() {
                 let path = dir.join("providers.json");
@@ -598,6 +604,7 @@ pub fn run() {
                     *state.config.lock().unwrap() = config;
                 }
                 *state.config_path.lock().unwrap() = Some(path);
+                app.state::<workspace::Workspaces>().load(dir.join("workspaces.json"));
             }
             // Safety net: never leave the user staring at the splash forever.
             let handle = app.handle().clone();
@@ -618,8 +625,33 @@ pub fn run() {
             cancel_chat,
             fetch_url,
             transcribe,
-            app_ready
+            app_ready,
+            workspace::pick_workspace,
+            workspace::workspace_info,
+            workspace::list_files,
+            workspace::read_file,
+            workspace::search_files,
+            workspace::preview_write,
+            workspace::preview_edit,
+            workspace::apply_write,
+            workspace::apply_edit,
+            commands::run_command,
+            commands::cancel_command,
+            commands::command_output,
+            commands::list_processes,
+            commands::process_log,
+            commands::remove_process
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Altair");
+        .build(tauri::generate_context!())
+        .expect("error while building Altair")
+        .run(|app, event| {
+            // Commands started from chats don't outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<commands::Processes>().kill_all();
+            }
+            #[cfg(debug_assertions)]
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                eprintln!("altair-debug: {event:?}");
+            }
+        });
 }

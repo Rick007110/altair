@@ -3,9 +3,10 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { ArrowDown, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
 import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage } from './lib/api'
-import { PREFERRED_MODELS, loadChats, prettyModel, saveChats, useSettings } from './lib/storage'
+import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
-import { activeTools, runTool } from './lib/tools'
+import { activeTools, runTool, type ToolCtx } from './lib/tools'
+import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
 import { NEW_TITLE, uid, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
 import { Background } from './components/Background'
@@ -21,6 +22,8 @@ import { UpdateCard } from './components/UpdateCard'
 import { Composer, type ComposerHandle } from './components/Composer'
 import { SetupScreen } from './components/SetupScreen'
 import { Orb } from './components/Orb'
+import { WorkspaceChip, folderName } from './components/WorkspaceChip'
+import { ProcessesButton, refreshProcesses } from './components/Processes'
 
 type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
 type Toast = { id: string; text: string }
@@ -30,6 +33,14 @@ const isNarrow = () => window.matchMedia('(max-width: 860px)').matches
 /** At most this many rounds of tool use per reply (contract §1). */
 const MAX_ROUNDS = 10
 const NOT_RUN = 'Not run: the reply was stopped.'
+/** Live command output kept on a card while it runs (the result holds the real output). */
+const LIVE_OUTPUT_MAX = 64_000
+/** "Allow for this chat" covers file changes as one allowance: both tools at once (contract §1). */
+const FILE_TOOLS = ['write_file', 'edit_file']
+
+/** The system line that tells the model where it works (contract §4). */
+const workspaceLine = (path: string) =>
+  `The user's workspace folder is "${folderName(path)}" (${path}). File tools and commands work inside it; use paths relative to it.`
 
 /** A tool's outcome as the history message the model reads. */
 const toolResult = (t: ToolRun): ApiMessage => ({
@@ -58,6 +69,11 @@ export default function App() {
   const [chats, setChats] = useState<Chat[]>(loadChats)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [settings, setSettings] = useSettings()
+  // Read at call time by a reply in progress, so switching Ask/Auto mid-reply takes effect.
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  /** The folder for the next new chat, until its first message creates it. */
+  const [pendingWorkspace, setPendingWorkspace] = useState<string | undefined>(lastWorkspace)
   const [streaming, setStreaming] = useState<{ chatId: string; msgId: string } | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow())
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -246,13 +262,15 @@ export default function App() {
   }, [])
 
   /** `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills. */
-  const toApi = (history: Msg[], withSkills = false): ApiMessage[] => {
+  const toApi = (history: Msg[], withSkills = false, workspace?: string): ApiMessage[] => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
     // Static text, the same on every request, so cached and preserved thinking stay valid.
     if (settings.visuals) out.push({ role: 'system', content: VISUALS_HINT })
     const skillList = withSkills ? skillsSystemMessage(getSkills()) : null
     if (skillList) out.push({ role: 'system', content: skillList })
+    // Decided once per reply (run() builds `base` once), so it stays the same on every round.
+    if (workspace) out.push({ role: 'system', content: workspaceLine(workspace) })
     for (const m of history) {
       if (m.error) continue
       // Tool rounds go back as assistant tool calls, each followed by its results.
@@ -308,14 +326,25 @@ export default function App() {
     setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title } : c)))
   }
 
-  const run = async (chatId: string, history: Msg[], msgId: string) => {
+  /** Adds tools to the chat's "Allow for this chat" list. */
+  const allowForChat = (chatId: string, names: string[]) =>
+    setChats((cs) =>
+      cs.map((c) => (c.id !== chatId ? c : { ...c, allow: [...new Set([...(c.allow ?? []), ...names])] })),
+    )
+
+  /** `workspace`: passed in because a chat created this instant isn't in `chatsRef` yet. */
+  const run = async (chatId: string, history: Msg[], msgId: string, workspace?: string) => {
     const ac = new AbortController()
     abortRef.current = ac
     setStreaming({ chatId, msgId })
 
     const model = settings.model
-    const tools = activeTools(settings.tools)
-    const base = toApi(history, tools.some((t) => t.name === 'use_skill'))
+    const tools = activeTools(settings.tools, Boolean(workspace))
+    const base = toApi(history, tools.some((t) => t.name === 'use_skill'), workspace)
+    // Allowed during this reply, so it holds even before the chat's state catches up.
+    const allowed = new Set<string>()
+    // File cards waiting in this reply: "Allow for this chat" on one answers the others too.
+    const waitingFiles = new Set<string>()
 
     // Finished tool rounds of this reply, and the messages they add to the history.
     const rounds: Round[] = []
@@ -487,24 +516,80 @@ export default function App() {
         patchMsg(chatId, msgId, snapshot())
         extra.push({ role: 'assistant', content: splitThink(thisRound.content).answer, tool_calls: calls, ...(result.native ? { native: result.native } : {}) })
 
+        const showRuns = () => {
+          thisRound.tools = [...runs]
+          patchMsg(chatId, msgId, { rounds: copyRounds() })
+        }
+        // Live command output: at most one patch per animation frame for the whole round.
+        let outFrame = 0
+        const showOutput = () => {
+          if (!outFrame)
+            outFrame = requestAnimationFrame(() => {
+              outFrame = 0
+              showRuns()
+            })
+        }
+
         // All calls of a round run at once; each card settles on its own.
         await Promise.all(
           runs.map(async (r, i) => {
             const t0 = performance.now()
+            // Time spent on an approval card doesn't count as the tool's run time.
+            let waited = 0
+            let finished = false
+            const ctx: ToolCtx = {
+              root: workspace,
+              runId: r.id,
+              approve: async (info) => {
+                const w0 = performance.now()
+                runs[i] = { ...runs[i], status: 'waiting' }
+                showRuns()
+                const isFile = info.kind === 'file'
+                if (isFile) waitingFiles.add(r.id)
+                const d = await requestApproval(r.id, info, ac.signal)
+                waitingFiles.delete(r.id)
+                waited += performance.now() - w0
+                if (d === 'chat' && isFile) {
+                  for (const t of FILE_TOOLS) allowed.add(t)
+                  allowForChat(chatId, FILE_TOOLS)
+                  for (const other of [...waitingFiles]) decide(other, 'once')
+                }
+                if (d === 'deny' || ac.signal.aborted) return false
+                runs[i] = { ...runs[i], status: 'running' }
+                showRuns()
+                return true
+              },
+              skipAsk: (tool) => {
+                if (!settingsRef.current.tools.askWrites) return true
+                if (allowed.has(tool)) return true
+                return Boolean(chatsRef.current.find((c) => c.id === chatId)?.allow?.includes(tool))
+              },
+              output: (text) => {
+                if (finished || !text) return
+                const prev = runs[i].output ?? ''
+                const joined = prev + text
+                runs[i] = { ...runs[i], output: joined.length > LIVE_OUTPUT_MAX ? joined.slice(-LIVE_OUTPUT_MAX) : joined }
+                showOutput()
+              },
+            }
             let next: ToolRun
             try {
-              const out = await runTool(r.name, r.args, ac.signal)
-              next = { ...r, status: out.ok ? 'done' : 'error', result: out.text, ms: performance.now() - t0 }
+              const out = await runTool(r.name, r.args, ac.signal, ctx)
+              next = { ...r, status: out.ok ? 'done' : 'error', result: out.text, ms: performance.now() - t0 - waited }
             } catch {
-              next = { ...r, status: 'cancelled', result: NOT_RUN, ms: performance.now() - t0 }
+              next = { ...r, status: 'cancelled', result: NOT_RUN, ms: performance.now() - t0 - waited }
             }
+            finished = true
             // A tool that finished after Stop still counts as stopped: its result never reaches the model.
             if (ac.signal.aborted && next.status !== 'cancelled') next = { ...next, status: 'cancelled', result: NOT_RUN }
+            // `next` is built from the call as it started, so the live output is dropped here.
             runs[i] = next
-            thisRound.tools = [...runs]
-            patchMsg(chatId, msgId, { rounds: copyRounds() })
+            showRuns()
+            // A background command (or a stop) changes the Processes list right away.
+            if (r.name === 'run_command' || r.name === 'stop_command') refreshProcesses()
           }),
         )
+        cancelAnimationFrame(outFrame)
         if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
         for (const r of runs) extra.push(toolResult(r))
       }
@@ -560,12 +645,12 @@ export default function App() {
     } else {
       chatId = uid()
       history = [userMsg]
-      const chat: Chat = { id: chatId, title: NEW_TITLE, messages: [userMsg, asst], createdAt: now, updatedAt: now }
+      const chat: Chat = { id: chatId, title: NEW_TITLE, messages: [userMsg, asst], createdAt: now, updatedAt: now, workspace: pendingWorkspace }
       setChats((cs) => [chat, ...cs])
       setActiveId(chatId)
     }
     pinned.current = true
-    run(chatId!, history, asst.id)
+    run(chatId!, history, asst.id, activeChat ? activeChat.workspace : pendingWorkspace)
   }
 
   const regenerate = () => {
@@ -577,13 +662,22 @@ export default function App() {
     const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: Date.now() }
     setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, messages: [...history, asst], updatedAt: Date.now() } : c)))
     pinned.current = true
-    run(activeChat.id, history, asst.id)
+    run(activeChat.id, history, asst.id, activeChat.workspace)
   }
 
   const stop = () => abortRef.current?.abort()
 
+  /** Sets (or with undefined, removes) the folder of the open chat, or of the next new one. */
+  const setWorkspace = (path: string | undefined) => {
+    if (path) rememberWorkspace(path)
+    if (!activeChat) return setPendingWorkspace(path)
+    // A new folder gets its own allowances: "Allow for this chat" was given for the old one.
+    setChats((cs) => cs.map((c) => (c.id === activeChat.id ? { ...c, workspace: path, allow: path === c.workspace ? c.allow : undefined } : c)))
+  }
+
   const newChat = useCallback(() => {
     setActiveId(null)
+    setPendingWorkspace(lastWorkspace())
     if (isNarrow()) setSidebarOpen(false)
     requestAnimationFrame(() => composer.current?.focus())
   }, [])
@@ -719,6 +813,7 @@ export default function App() {
                     onChange={(model) => setSettings((s) => ({ ...s, model }))}
                   />
                   <div className="topbar__spacer" data-tauri-drag-region />
+                  <ProcessesButton />
                   <span className="topbar__beam" aria-hidden />
                 </header>
 
@@ -779,6 +874,17 @@ export default function App() {
                   onStop={stop}
                   onError={toast}
                   onListening={setListening}
+                  above={
+                    settings.tools.enabled ? (
+                      <WorkspaceChip
+                        workspace={activeChat ? activeChat.workspace : pendingWorkspace}
+                        auto={!settings.tools.askWrites}
+                        onChange={setWorkspace}
+                        onMode={(auto) => setSettings((s) => ({ ...s, tools: { ...s.tools, askWrites: !auto } }))}
+                        onError={toast}
+                      />
+                    ) : undefined
+                  }
                 />
               </main>
 

@@ -1,8 +1,12 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from 'motion/react'
-import { Ban, Check, ChevronDown, Wrench, X } from 'lucide-react'
+import { Ban, Check, ChevronDown, FileDiff, FilePlus2, Hand, ShieldQuestion, Wrench, X } from 'lucide-react'
 import type { ToolRun } from '../lib/types'
-import { toolByName } from '../lib/tools'
+import { plain, toolByName } from '../lib/tools'
+import { decide, useApproval, type Approval } from '../lib/approvals'
+import type { FilePreview } from '../lib/api'
+import { lineDiff } from '../lib/diff'
+import './workspace.css'
 
 const spring = { type: 'spring', stiffness: 420, damping: 30 } as const
 const pop = { type: 'spring', stiffness: 600, damping: 16 } as const
@@ -47,13 +51,26 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
     seen.current = run.status
   }, [run.status, reduce, head, animateHead])
 
+  const ask = useApproval(run.id)
   const running = run.status === 'running'
   const writing = running && run.streaming
-  const canOpen = !running && Boolean(run.result)
+  const canOpen = !running && !ask && Boolean(run.result)
+  // A command's output while it runs. The finished result holds the full output.
+  const live = running && !ask && (run.output !== undefined || run.name === 'run_command') && !run.streaming
+
+  // A command that showed live output opens on its result, so the output doesn't just vanish.
+  const hadLive = useRef(false)
+  useEffect(() => {
+    if (live) hadLive.current = true
+    else if (hadLive.current && run.result && run.status !== 'running' && run.status !== 'waiting') {
+      hadLive.current = false
+      setOpen(true)
+    }
+  }, [live, run.result, run.status])
 
   return (
     <motion.div
-      className={`tool-card tool-card--${run.status} ${writing ? 'tool-card--writing' : ''} ${open ? 'tool-card--open' : ''}`}
+      className={`tool-card tool-card--${run.status} ${ask ? 'tool-card--asking' : ''} ${writing ? 'tool-card--writing' : ''} ${open ? 'tool-card--open' : ''}`}
       style={{ '--tone': run.status === 'error' ? '255, 84, 112' : (tool?.tone ?? '196, 193, 212') } as React.CSSProperties}
       initial={animateIn ? { opacity: 0, y: 10, scale: 0.95, filter: 'blur(8px)' } : false}
       animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
@@ -102,6 +119,7 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
                 transition={pop}
               >
                 {run.status === 'running' && <span className="tool-spinner" />}
+                {run.status === 'waiting' && <Hand size={11} strokeWidth={2.6} />}
                 {run.status === 'done' && <Check size={12} strokeWidth={3.2} />}
                 {run.status === 'error' && <X size={12} strokeWidth={3.2} />}
                 {run.status === 'cancelled' && <Ban size={11} strokeWidth={2.6} />}
@@ -118,6 +136,14 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
           )}
         </span>
       </button>
+
+      <AnimatePresence initial={false}>
+        {ask && <ApprovalPanel key="ask" runId={run.id} info={ask} />}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {live && <LiveOutput key="live" text={plain(run.output ?? '')} />}
+      </AnimatePresence>
 
       <AnimatePresence initial={false}>
         {open && canOpen && (
@@ -146,7 +172,194 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
 })
 
 function statusText(s: ToolRun['status']) {
-  return s === 'running' ? 'Running' : s === 'done' ? 'Done' : s === 'error' ? 'Failed' : 'Not run'
+  return s === 'waiting' ? 'Waiting for your OK' : s === 'running' ? 'Running' : s === 'done' ? 'Done' : s === 'error' ? 'Failed' : 'Not run'
+}
+
+const fold = {
+  initial: { height: 0, opacity: 0 },
+  animate: { height: 'auto', opacity: 1 },
+  exit: { height: 0, opacity: 0, transition: { duration: 0.2, ease: [0.4, 0, 1, 1] } },
+  transition: { type: 'spring', stiffness: 320, damping: 34 },
+} as const
+
+/** The question on a card that waits: what would change, and Allow once / for this chat / Deny. */
+function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
+  const primary = useRef<HTMLButtonElement>(null)
+  const isFile = info.kind === 'file'
+
+  // The card asks for attention: the primary answer gets focus, so Enter allows and Esc denies.
+  useEffect(() => {
+    const t = window.setTimeout(() => primary.current?.focus({ preventScroll: false }), 120)
+    return () => window.clearTimeout(t)
+  }, [])
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      // Only this card: the app's Esc would stop the whole reply.
+      e.preventDefault()
+      e.stopPropagation()
+      decide(runId, 'deny')
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      // A focused button answers for itself (Enter on Deny denies); anywhere else, Enter allows once.
+      if (e.target instanceof HTMLButtonElement && e.target !== primary.current) return
+      e.preventDefault()
+      e.stopPropagation()
+      decide(runId, 'once')
+    }
+  }
+
+  const question = isFile
+    ? info.preview.exists
+      ? `Change ${info.preview.path}?`
+      : `Create ${info.preview.path}?`
+    : info.background
+      ? 'Run this command and keep it running?'
+      : 'Run this command?'
+
+  return (
+    <motion.div className="tool-card__body approval" {...fold} onKeyDown={onKeyDown}>
+      <div className="approval__inner" role="group" aria-label={question}>
+        <div className="approval__q">
+          <ShieldQuestion size={14} strokeWidth={2.3} aria-hidden />
+          <span>{question}</span>
+        </div>
+        {info.kind === 'file' ? (
+          <DiffView preview={info.preview} />
+        ) : (
+          <div className="approval__cmd">
+            <div className="approval__where">
+              <span className="approval__prompt">PS</span>
+              <span className="approval__cwd" title="The folder it runs in, inside the workspace">
+                {info.cwd === '.' || !info.cwd ? 'workspace folder' : info.cwd}
+              </span>
+              <span className="approval__prompt">&gt;</span>
+            </div>
+            <pre className="approval__code">{info.command}</pre>
+            {info.background && <p className="approval__note">Keeps running in the background. Stop it any time from Processes in the top bar.</p>}
+          </div>
+        )}
+        <div className="approval__actions">
+          <motion.button
+            ref={primary}
+            type="button"
+            className="approval__btn approval__btn--primary"
+            onClick={() => decide(runId, 'once')}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.96 }}
+          >
+            Allow once <kbd>Enter</kbd>
+          </motion.button>
+          {isFile && (
+            <motion.button
+              type="button"
+              className="approval__btn"
+              onClick={() => decide(runId, 'chat')}
+              title="Writes and edits in this chat run without asking again"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+            >
+              Allow for this chat
+            </motion.button>
+          )}
+          <motion.button type="button" className="approval__btn approval__btn--deny" onClick={() => decide(runId, 'deny')} whileTap={{ scale: 0.96 }}>
+            Deny <kbd>Esc</kbd>
+          </motion.button>
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
+/** Most lines the diff draws; the rest is summed up. */
+const MAX_DIFF_LINES = 600
+
+function DiffView({ preview }: { preview: FilePreview }) {
+  const diff = useMemo(() => lineDiff(preview.old, preview.new), [preview.old, preview.new])
+  const isNew = preview.old === null
+  const Icon = isNew ? FilePlus2 : FileDiff
+  const gutter = `${Math.max(2, String(diff.maxNo).length)}ch`
+  let budget = MAX_DIFF_LINES
+  let hidden = 0
+
+  return (
+    <div className="diff">
+      <div className="diff__head">
+        <Icon size={13} aria-hidden />
+        <span className="diff__path" title={preview.path}>
+          {preview.path}
+        </span>
+        {isNew && <span className="diff__tag">new file</span>}
+        <span className="diff__stat">
+          <span className="diff__plus">+{diff.added}</span>
+          <span className="diff__minus">−{diff.removed}</span>
+        </span>
+      </div>
+      <div className="diff__body" style={{ '--gutter': gutter } as React.CSSProperties}>
+        {!diff.hunks.length && <div className="diff__skip">{isNew ? 'An empty file.' : 'No changes: the file stays the same.'}</div>}
+        {diff.hunks.map((h, hi) => {
+          if (budget <= 0) {
+            hidden += h.lines.length
+            return null
+          }
+          const shown = h.lines.slice(0, budget)
+          hidden += h.lines.length - shown.length
+          budget -= shown.length
+          return (
+            <div key={hi} className="diff__hunk">
+              {h.skipped > 0 && <div className="diff__skip">⋯ {h.skipped} unchanged {h.skipped === 1 ? 'line' : 'lines'}</div>}
+              {shown.map((l, li) => (
+                <div key={li} className={`diff__line diff__line--${l.kind === '+' ? 'add' : l.kind === '-' ? 'del' : 'ctx'}`}>
+                  <span className="diff__no">{l.a ?? ''}</span>
+                  <span className="diff__no">{l.b ?? ''}</span>
+                  <span className="diff__sign" aria-hidden>
+                    {l.kind === ' ' ? '' : l.kind === '-' ? '−' : '+'}
+                  </span>
+                  <span className="diff__text">{l.text || ' '}</span>
+                </div>
+              ))}
+            </div>
+          )
+        })}
+        {hidden > 0 && <div className="diff__skip">… and {hidden} more changed or nearby lines</div>}
+        {diff.skippedAfter > 0 && hidden === 0 && <div className="diff__skip">⋯ {diff.skippedAfter} unchanged {diff.skippedAfter === 1 ? 'line' : 'lines'}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** A running command's output, terminal style; follows the end unless you scroll up. */
+function LiveOutput({ text }: { text: string }) {
+  const box = useRef<HTMLPreElement>(null)
+  const stick = useRef(true)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (el && stick.current) el.scrollTop = el.scrollHeight
+  }, [text])
+  return (
+    <motion.div className="tool-card__body" {...fold}>
+      <div className="term">
+        <div className="term__bar" aria-hidden>
+          <i />
+          <i />
+          <i />
+          <span>PowerShell</span>
+          <span className="term__live">live</span>
+        </div>
+        <pre
+          ref={box}
+          className="term__out"
+          aria-live="off"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+          }}
+        >
+          {text || <span className="term__wait">Waiting for output…</span>}
+          <span className="term__cursor" aria-hidden />
+        </pre>
+      </div>
+    </motion.div>
+  )
 }
 
 /** A ring of sparks flying out of the check mark. */

@@ -31,7 +31,8 @@ export interface Msg {
   createdAt: number
 }
 
-export type ToolStatus = 'running' | 'done' | 'error' | 'cancelled'
+/** `waiting`: an approval card, until the user allows or declines it. */
+export type ToolStatus = 'waiting' | 'running' | 'done' | 'error' | 'cancelled'
 
 /** One tool call and its outcome. `result` is the exact text the model got back. */
 export interface ToolRun {
@@ -45,6 +46,8 @@ export interface ToolRun {
   ms?: number
   /** While the model is still writing the arguments (in memory during a reply only). */
   streaming?: boolean
+  /** Live command output while it runs (in memory during a reply only). */
+  output?: string
 }
 
 /** One model turn that asked for tools: its text, its thinking and the calls it made. */
@@ -60,6 +63,8 @@ export interface ToolSettings {
   enabled: boolean
   /** Names of the tools the user switched off. */
   off: string[]
+  /** Show an approval card before writing or editing a file. */
+  askWrites: boolean
 }
 
 export interface Chat {
@@ -68,6 +73,10 @@ export interface Chat {
   messages: Msg[]
   createdAt: number
   updatedAt: number
+  /** The workspace folder (absolute path) file tools and commands work in. */
+  workspace?: string
+  /** Tools the user allowed for the whole chat ("Allow for this chat"). */
+  allow?: string[]
 }
 
 export interface ModelInfo {

@@ -24,6 +24,8 @@ interface Props {
   onError: (message: string) => void
   /** Tells the app dictation is on, so the background can react. */
   onListening?: (on: boolean) => void
+  /** Shown just above the message box (the workspace chip). */
+  above?: ReactNode
 }
 
 /** A piece of dictated text that is still animating in, from `start` to the next chunk. */
@@ -57,7 +59,7 @@ function mirror(text: string, chunks: Chunk[]): ReactNode {
 }
 
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
-  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening },
+  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening, above },
   ref,
 ) {
   const [text, setText] = useState('')
@@ -262,6 +264,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           onOpenSkills?.()
         }}
       />
+      {above}
       <motion.form
         ref={form}
         className={[
