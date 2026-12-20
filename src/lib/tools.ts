@@ -30,6 +30,7 @@ import { getSkills, skillToolResult } from './skills'
 import { fromBase64, storeAttachment } from './attachments'
 import { noteImageSize } from './budget'
 import { DEVICES, NOT_LOCAL, consoleCursor, getPreviewLive, isDevice, normalizeLocalUrl, setConsoleCursor } from './preview'
+import { previewFilesChanged, previewSettled } from './autoReload'
 import { DevServerError, knownServer, plain, probe, rememberServer, runningDevServer, startDevServer, watchForUrl } from './devServer'
 import { framesTool, narrationTool, timelineTool } from './recording'
 import { addRulers, pageGuides, rulerNote, specFor } from './rulerImage'
@@ -344,6 +345,8 @@ export async function runTool(name: string, argsJson: string, signal: AbortSigna
     if (tool.workspace && !ctx.root) return { ok: false, text: 'No workspace folder is set for this chat. Ask the user to pick one (the folder chip above the message box).' }
     if (tool.preview && !ctx.preview) return { ok: false, text: "The preview isn't open. Ask the user to open it (Preview in the top bar)." }
     if (tool.recording && !ctx.recordings?.size) return { ok: false, text: 'This chat has no screen recordings.' }
+    // A page still reloading after a file change: look at the new version, not the old one.
+    if (tool.preview) await previewSettled()
     const out = await tool.run(checked, signal, ctx)
     return typeof out === 'string' ? { ok: true, text: out } : { ok: true, ...out }
   } catch (e) {
@@ -766,6 +769,7 @@ function workspaceTools(): Tool[] {
         if (!ctx.skipAsk('write_file') && !(await ctx.approve({ kind: 'file', tool: 'write_file', preview }))) throw new Error(DECLINED)
         const w = await applyWrite(ctx.root!, { ...args, hash: preview.hash, checkpoint: ctx.checkpoint?.() })
         ctx.changed?.(w.path, w.snapshot !== false)
+        previewFilesChanged([w.path])
         return `Wrote ${w.path} (${w.bytes} bytes, ${w.created ? 'new file' : 'updated'}).`
       },
     },
@@ -798,6 +802,7 @@ function workspaceTools(): Tool[] {
         if (!ctx.skipAsk('edit_file') && !(await ctx.approve({ kind: 'file', tool: 'edit_file', preview }))) throw new Error(DECLINED)
         const w = await applyEdit(ctx.root!, { ...args, hash: preview.hash, checkpoint: ctx.checkpoint?.() })
         ctx.changed?.(w.path, w.snapshot !== false)
+        previewFilesChanged([w.path])
         return `Edited ${w.path} (${w.bytes} bytes now).`
       },
     },

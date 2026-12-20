@@ -781,6 +781,11 @@
 
   /* ---------------------------------------------------------------- api --- */
 
+  // The page's HTML as it was loaded: what refreshHtml compares a changed file against.
+  let baseSource = /^https?:$/.test(location.protocol)
+    ? fetch(location.href, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : ''), () => '')
+    : Promise.resolve('');
+
   const api = {
     metrics() {
       const d = document.documentElement;
@@ -895,6 +900,103 @@
       };
       renderGuides();
       return guideState.list.length;
+    },
+    // Live refresh after file changes: swap stylesheets, or patch the page from its new HTML,
+    // without a reload (scroll, focus, open menus and the page's own state stay).
+    async refreshCss(paths) {
+      const want = (Array.isArray(paths) ? paths : []).map((p) => String(p).replace(/\\/g, '/').toLowerCase());
+      const matches = (href) => {
+        if (!want.length) return true;
+        let path = '';
+        try {
+          path = decodeURIComponent(new URL(href, location.href).pathname).toLowerCase();
+        } catch {
+          return false;
+        }
+        return want.some((w) => path.endsWith('/' + w) || path.endsWith('/' + w.split('/').pop()));
+      };
+      const links = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].filter((l) => matches(l.href));
+      await Promise.all(
+        links.map(
+          (old) =>
+            new Promise((done) => {
+              const url = new URL(old.href, location.href);
+              url.searchParams.set('altair-refresh', String(Date.now()));
+              const next = old.cloneNode();
+              next.href = url.href;
+              const swap = () => {
+                old.remove();
+                done();
+              };
+              next.addEventListener('load', swap, { once: true });
+              next.addEventListener('error', swap, { once: true });
+              old.after(next);
+              setTimeout(swap, 4000);
+            }),
+        ),
+      );
+      return links.length;
+    },
+    async refreshHtml() {
+      const base = await baseSource;
+      if (!base) return 'reload';
+      const res = await fetch(location.href, { cache: 'no-store' });
+      if (!res.ok) return 'reload';
+      const text = await res.text();
+      if (text === base) return 'same';
+      const parse = (t) => new DOMParser().parseFromString(t, 'text/html');
+      const was = parse(base);
+      const now = parse(text);
+      // Scripts changed: their code can't be swapped in place.
+      const scripts = (d) =>
+        [...d.querySelectorAll('script')].map((s) => (s.getAttribute('src') ? 'src:' + s.getAttribute('src') : 'inline:' + s.textContent.trim())).join('\n');
+      if (scripts(was) !== scripts(now)) return 'reload';
+      // Three-way: only what changed between the old and the new file is applied to the live
+      // page, so classes and nodes the page's own scripts added stay.
+      const skip = (n) => (n.nodeType === 1 && (n.localName === 'script' || n.localName.startsWith('altair-'))) || n.nodeType === 8;
+      const kids = (n) => [...n.childNodes].filter((c) => !skip(c) && !(c.nodeType === 3 && !c.nodeValue.trim()));
+      const sameKind = (a, b) => a && b && a.nodeType === b.nodeType && (a.nodeType !== 1 || a.localName === b.localName);
+      const attrs = (o, n, l) => {
+        for (const a of [...o.attributes]) if (!n.hasAttribute(a.name) && l.hasAttribute(a.name)) l.removeAttribute(a.name);
+        for (const a of [...n.attributes]) {
+          if (o.getAttribute(a.name) === a.value) continue;
+          if (a.name === 'class' && o.hasAttribute('class')) {
+            // Keep classes the page added; swap only the ones the file changed.
+            const before = new Set(o.getAttribute('class').split(/\s+/).filter(Boolean));
+            const after = new Set(a.value.split(/\s+/).filter(Boolean));
+            before.forEach((c) => after.has(c) || l.classList.remove(c));
+            after.forEach((c) => before.has(c) || l.classList.add(c));
+          } else l.setAttribute(a.name, a.value);
+        }
+      };
+      let replaced = 0;
+      const morph = (o, n, l) => {
+        if (o.isEqualNode(n)) return;
+        if (o.nodeType === 1) attrs(o, n, l);
+        const ok = kids(o), nk = kids(n), lk = kids(l);
+        const shapeSame = ok.length === nk.length && ok.every((c, i) => sameKind(c, nk[i]));
+        const liveFits = lk.length === ok.length && ok.every((c, i) => sameKind(c, lk[i]));
+        if (shapeSame && liveFits) {
+          ok.forEach((c, i) => {
+            if (c.nodeType === 1) {
+              if (c.localName === 'template') {
+                if (!c.isEqualNode(nk[i])) lk[i].innerHTML = nk[i].innerHTML;
+              } else morph(c, nk[i], lk[i]);
+            } else if (c.nodeValue !== nk[i].nodeValue) lk[i].nodeValue = nk[i].nodeValue;
+          });
+          return;
+        }
+        // Children added, removed or reordered: rebuild this element's content from the file.
+        replaced++;
+        const keep = [...l.childNodes].filter((c) => c.nodeType === 1 && (c.localName === 'script' || c.localName.startsWith('altair-')));
+        l.replaceChildren(...[...n.childNodes].filter((c) => !(c.nodeType === 1 && c.localName === 'script')).map((c) => document.importNode(c, true)), ...keep);
+      };
+      if (now.title !== was.title) document.title = now.title;
+      attrs(was.documentElement, now.documentElement, document.documentElement);
+      morph(was.head, now.head, document.head);
+      morph(was.body, now.body, document.body);
+      baseSource = Promise.resolve(text);
+      return replaced ? 'patched-' + replaced : 'patched';
     },
     hold,
   };

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { autoReloadOn, setAutoReload } from '../lib/autoReload'
 import { AnimatePresence, motion } from 'motion/react'
 import { Clapperboard, Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
@@ -9,6 +10,7 @@ import { EffortControl } from './EffortControl'
 import { SearchKeyRow } from './SearchKey'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
+import { openWhatsNew } from '../lib/changelog'
 import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
 import { CheckpointUsage } from './Changes'
@@ -286,6 +288,27 @@ function Switch({ on, label, onToggle, small }: { on: boolean; label: string; on
   )
 }
 
+/** Reload the preview after the AI (or Undo/Redo) changes files. */
+function AutoReload() {
+  const [on, setOn] = useState(autoReloadOn)
+  return (
+    <div className="file-mode auto-reload">
+      <div className="auto-reload__text">
+        <div className="field-label">Update the preview after changes</div>
+        <p className="field-help">When the AI edits a file, or you undo or redo, the page updates: CSS and HTML changes in place, without a reload; JavaScript with a reload. Sites with live reload update by themselves.</p>
+      </div>
+      <Switch
+        on={on}
+        label="Update the preview after changes"
+        onToggle={() => {
+          setAutoReload(!on)
+          setOn(!on)
+        }}
+      />
+    </div>
+  )
+}
+
 /** Master switch plus one switch per tool; the list folds away when tools are off. */
 function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange: (t: Settings['tools']) => void }) {
   const toggle = (name: string) =>
@@ -341,6 +364,8 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
                 <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={GENERAL.length + IN_WORKSPACE.length + i} onToggle={() => toggle(t.name)} />
               ))}
             </ul>
+
+            <AutoReload />
 
             <div className="tool-group">
               <Clapperboard size={13} aria-hidden />
@@ -509,6 +534,9 @@ function UpdatesRow() {
             <RefreshCw size={13} className={state.kind === 'checking' ? 'spin-icon' : ''} /> Check for updates
           </motion.button>
         )}
+        <motion.button type="button" className="pill-btn" onClick={openWhatsNew} whileTap={{ scale: 0.95 }}>
+          <Sparkles size={13} /> What's new
+        </motion.button>
       </div>
     </>
   )

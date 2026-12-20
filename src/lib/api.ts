@@ -499,6 +499,8 @@ export const previewClose = () => call<void>('preview_close')
 export const previewScreenshot = (a: { selector?: string; fullPage?: boolean } = {}) => call<PreviewShot>('preview_screenshot', a)
 export const previewClick = (a: { selector?: string; x?: number; y?: number }) => call<{ clicked: string }>('preview_click', a)
 export const previewType = (a: { text: string; selector?: string; submit?: boolean }) => call<void>('preview_type', a)
+/** Refreshes the page in place: `css` → stylesheets swapped (count); `html` → "patched…", "same" or "reload". */
+export const previewRefresh = (kind: 'css' | 'html', paths?: string[]) => call<number | string>('preview_refresh', { kind, paths })
 export const previewScroll = (a: { x?: number; y?: number; selector?: string }) => call<{ scrollX: number; scrollY: number }>('preview_scroll', a)
 export const previewInspect = (selector: string) => call<PreviewInspect>('preview_inspect', { selector })
 export const previewConsole = (since?: number) => call<{ entries: ConsoleEntry[]; cursor: number }>('preview_console', { since })

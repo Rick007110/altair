@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { Download, X } from 'lucide-react'
 import { dismissUpdate, installUpdate, useUpdates } from '../lib/updates'
+import { openUpcoming } from '../lib/changelog'
 import { Orb } from './Orb'
 
 /** "A new Altair is here": slides in when a release is out, shows the download, then restarts. */
@@ -35,6 +36,11 @@ export function UpdateCard() {
                   ? 'Altair restarts in a moment.'
                   : `You have ${version || 'an older version'}. Your chats and keys stay.`}
             </span>
+            {state.kind === 'available' && state.notes?.includes("## What's new") && (
+              <button type="button" className="update-card__notes" onClick={() => openUpcoming(state.version, state.notes)}>
+                What's new?
+              </button>
+            )}
             {busy && (
               <span className="update-card__bar">
                 <motion.i

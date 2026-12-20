@@ -1091,6 +1091,23 @@ pub async fn preview_scroll(app: AppHandle, x: Option<f64>, y: Option<f64>, sele
     }
 }
 
+/// Refreshes the page in place after files changed: `css` swaps the stylesheets named in `paths`
+/// (all when empty) and returns how many; `html` patches the page from its file again and returns
+/// "patched…", "same" or "reload" (scripts changed: only a reload shows that).
+#[tauri::command]
+pub async fn preview_refresh(app: AppHandle, kind: String, paths: Option<Vec<String>>) -> ApiResult<Value> {
+    let wv = webview(&app)?;
+    let expression = match kind.as_str() {
+        "css" => {
+            let paths: Vec<String> = paths.unwrap_or_default().into_iter().filter(|p| p.len() <= 1024).take(200).collect();
+            format!("__altair.refreshCss({})", serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()))
+        }
+        "html" => "__altair.refreshHtml()".to_string(),
+        _ => return Err(api_err(400, "kind must be css or html")),
+    };
+    run(&app, &wv, &expression).await
+}
+
 #[tauri::command]
 pub async fn preview_inspect(app: AppHandle, selector: String) -> ApiResult<Value> {
     let wv = webview(&app)?;

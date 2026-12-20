@@ -54,6 +54,18 @@ jobs:
             ConvertTo-Json -Depth 5 | Set-Content signing.json
           Write-Host 'Signing with certificate' $cert.Subject
 
+      # Release notes: this version's section of CHANGELOG.md, under the download line. They also
+      # end up in latest.json, so the app can show them before updating.
+      - name: Release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $section = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $([regex]::Escape($version))\b[^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          $body = "Download ``Altair_*_x64-setup.exe`` below and run it. Already have Altair? It updates itself."
+          if ($section) { $body += "`n`n## What's new`n`n$section" } else { Write-Host "No CHANGELOG.md section for $version" }
+          "body<<ALTAIR_NOTES`n$body`nALTAIR_NOTES" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,7 +74,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Altair ${{ github.ref_name }}
-          releaseBody: Download `Altair_*_x64-setup.exe` below and run it. Already have Altair? It updates itself.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

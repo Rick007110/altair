@@ -22,6 +22,7 @@ import { VISUALS_HINT } from './lib/visualsHint'
 import { findSkill, getSkills, skillTurnMessage, skillsSystemMessage } from './lib/skills'
 import { SkillsPanel } from './components/skills/SkillsPanel'
 import { UpdateCard } from './components/UpdateCard'
+import { WhatsNew } from './components/WhatsNew'
 import { Composer, type ComposerHandle } from './components/Composer'
 import { ChatContextMeter } from './components/ContextMeter'
 import { liveContext } from './lib/context'
@@ -1405,6 +1406,7 @@ export default function App() {
               </AnimatePresence>
               <SkillsPanel open={skillsOpen} onClose={() => setSkillsOpen(false)} />
               <UpdateCard />
+              <WhatsNew />
             </motion.div>
           )}
         </AnimatePresence>

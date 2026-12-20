@@ -1,4 +1,5 @@
 import { call, splitThink, streamChat } from './api'
+import { previewFilesChanged } from './autoReload'
 import { isClaudeModel } from './providers'
 import type { Msg } from './types'
 
@@ -42,8 +43,13 @@ export interface GitStatus {
 }
 
 export const checkpointInfo = (id: string) => call<CheckpointInfo>('checkpoint_info', { id })
-export const checkpointUndo = (id: string, a: { force?: boolean; only?: string[] } = {}) => call<UndoOutcome>('checkpoint_undo', { id, ...a })
-export const checkpointRedo = (id: string, force = false) => call<UndoOutcome>('checkpoint_redo', { id, force })
+/** Files put back: the open preview reloads to show them. */
+const reloaded = (r: UndoOutcome) => {
+  previewFilesChanged(r.restored)
+  return r
+}
+export const checkpointUndo = (id: string, a: { force?: boolean; only?: string[] } = {}) => call<UndoOutcome>('checkpoint_undo', { id, ...a }).then(reloaded)
+export const checkpointRedo = (id: string, force = false) => call<UndoOutcome>('checkpoint_redo', { id, force }).then(reloaded)
 export const checkpointDiff = (ids: string[], path: string) => call<FileDiffText>('checkpoint_diff', { ids, path })
 export const deleteCheckpoints = (ids: string[]) => (ids.length ? call<void>('delete_checkpoints', { ids }) : Promise.resolve())
 export const checkpointsUsage = () => call<{ count: number; bytes: number }>('checkpoints_usage')

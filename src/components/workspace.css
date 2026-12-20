@@ -1119,3 +1119,14 @@
   border-color: rgba(124, 220, 255, 0.35);
   outline: none;
 }
+
+/* Settings: reload the preview after changes */
+.auto-reload {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.auto-reload__text .field-help {
+  margin: 2px 0 0;
+}

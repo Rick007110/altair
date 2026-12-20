@@ -791,6 +791,7 @@ pub fn run() {
                 preview::preview_click,
                 preview::preview_type,
                 preview::preview_scroll,
+            preview::preview_refresh,
                 preview::preview_inspect,
                 preview::preview_console,
                 preview::preview_pick,
