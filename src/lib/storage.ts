@@ -13,6 +13,7 @@ export const defaultSettings: Settings = {
   effects: true,
   tools: { enabled: true, off: [], askWrites: true },
   visuals: true,
+  localLight: true,
 }
 
 /** Saved tool settings, or the default when they're missing or malformed (settings from before tools). */
@@ -71,7 +72,9 @@ export function useSettings() {
       const effort = EFFORTS.includes(merged.effort) ? merged.effort : defaultSettings.effort
       // Settings saved before visuals existed get them on.
       const visuals = typeof merged.visuals === 'boolean' ? merged.visuals : defaultSettings.visuals
-      return { ...merged, effort, visuals, model: qualify(merged.model), tools: readTools(merged.tools) }
+      // Settings saved before light mode existed get it on.
+      const localLight = typeof merged.localLight === 'boolean' ? merged.localLight : defaultSettings.localLight
+      return { ...merged, effort, visuals, localLight, model: qualify(merged.model), tools: readTools(merged.tools) }
     } catch {
       return defaultSettings
     }

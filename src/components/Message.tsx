@@ -154,6 +154,11 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
                   {(msg.stats.ms / 1000).toFixed(2)} s
                 </span>
               )}
+              {msg.stats?.ttft !== undefined && msg.stats.ttft > 300 && (
+                <span className="stat-ttft" title="How long the model read the conversation before it wrote anything">
+                  · {(msg.stats.ttft / 1000).toFixed(1)} s to first word
+                </span>
+              )}
               {msg.trimmed ? (
                 <span className="stat stat--muted" title="Your plan limits tokens per minute, so the oldest messages weren't sent with this one.">
                   {msg.trimmed} older {msg.trimmed === 1 ? 'message' : 'messages'} left out

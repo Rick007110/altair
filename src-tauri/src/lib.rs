@@ -645,13 +645,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Altair")
         .run(|app, event| {
-            // Commands started from chats don't outlive the app.
+            // Commands started from chats don't outlive the app. The job object in `Processes`
+            // already sees to that (even on a crash); this also waits until they are gone.
             if let tauri::RunEvent::Exit = event {
                 app.state::<commands::Processes>().kill_all();
-            }
-            #[cfg(debug_assertions)]
-            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
-                eprintln!("altair-debug: {event:?}");
             }
         });
 }

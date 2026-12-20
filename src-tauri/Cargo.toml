@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "0.2.0"
+version = "0.2.1"
 description = "Altair, an animated AI chat app"
 edition = "2024"
 rust-version = "1.94.1"
@@ -37,6 +37,9 @@ globset = "0.4"
 regex = "1"
 sha2 = "0.11"
 dunce = "1"
+# A Job Object that takes every command's process tree down with the app, even on a crash.
+# 0.61 is already in the tree (tokio, mio), so this adds no new crate.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
 # The SDK's mock HTTP client for unit tests.

@@ -42,6 +42,27 @@ const FILE_TOOLS = ['write_file', 'edit_file']
 const workspaceLine = (path: string) =>
   `The user's workspace folder is "${folderName(path)}" (${path}). File tools and commands work inside it; use paths relative to it.`
 
+/** Chat titles made without a model: at most this many characters. */
+const TITLE_MAX = 42
+
+/**
+ * A title from the first user message: its first line, up to the end of the first sentence,
+ * cut at a word boundary (with …) when it's longer than {@link TITLE_MAX}.
+ */
+function titleFromText(text: string) {
+  const line =
+    text
+      .split('\n')
+      .map((l) => l.replace(/^[\s#>*`~\-]+/, '').replace(/[`*_]+/g, '').replace(/\s+/g, ' ').trim())
+      .find(Boolean) ?? ''
+  // The first sentence ends at . ! or ? followed by a space ("e.g. this" or "v0.2" doesn't end it).
+  const sentence = (/^.*?[^\s.]{2}[.!?](?=\s)/.exec(line)?.[0] ?? line).replace(/[\s.,;:!]+$/, '')
+  if (sentence.length <= TITLE_MAX) return sentence
+  const cut = sentence.slice(0, TITLE_MAX - 1)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > TITLE_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s.,;:!?\-–—]+$/, '')}…`
+}
+
 /** A tool's outcome as the history message the model reads. */
 const toolResult = (t: ToolRun): ApiMessage => ({
   role: 'tool',
@@ -261,12 +282,18 @@ export default function App() {
     )
   }, [])
 
+  /**
+   * Light mode: a model on the user's own PC gets no visuals hint and no tools. Every token of
+   * system text is prompt the GPU has to read before the first word of the answer.
+   */
+  const lightFor = (model: string) => settings.localLight && providerMeta(providerOf(model)).kind === 'local'
+
   /** `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills. */
-  const toApi = (history: Msg[], withSkills = false, workspace?: string): ApiMessage[] => {
+  const toApi = (history: Msg[], withSkills = false, workspace?: string, light = false): ApiMessage[] => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
     // Static text, the same on every request, so cached and preserved thinking stay valid.
-    if (settings.visuals) out.push({ role: 'system', content: VISUALS_HINT })
+    if (settings.visuals && !light) out.push({ role: 'system', content: VISUALS_HINT })
     const skillList = withSkills ? skillsSystemMessage(getSkills()) : null
     if (skillList) out.push({ role: 'system', content: skillList })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
@@ -300,9 +327,16 @@ export default function App() {
   }
 
   const makeTitle = async (chatId: string, model: string, user: string, answer: string) => {
-    const fallback = user.length > 42 ? `${user.slice(0, 40).trim()}…` : user
+    const fallback = titleFromText(user)
+    // A second request to a model on the user's own GPU (or an unknown custom server) would hold
+    // up the next reply and push the chat out of the server's prompt cache.
+    const kind = providerMeta(providerOf(model)).kind
+    if (kind === 'local' || kind === 'custom') {
+      if (fallback) setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title: fallback } : c)))
+      return
+    }
     const fast = titleModel(model)
-    let title = fallback
+    let title = fallback || NEW_TITLE
     try {
       const { text } = await streamChat({
         model: fast,
@@ -339,8 +373,10 @@ export default function App() {
     setStreaming({ chatId, msgId })
 
     const model = settings.model
-    const tools = activeTools(settings.tools, Boolean(workspace))
-    const base = toApi(history, tools.some((t) => t.name === 'use_skill'), workspace)
+    const light = lightFor(model)
+    // Light mode offers no tools, so the skills list and the workspace line are left out too.
+    const tools = light ? [] : activeTools(settings.tools, Boolean(workspace))
+    const base = toApi(history, tools.some((t) => t.name === 'use_skill'), light ? undefined : workspace, light)
     // Allowed during this reply, so it holds even before the chat's state catches up.
     const allowed = new Set<string>()
     // File cards waiting in this reply: "Allow for this chat" on one answers the others too.

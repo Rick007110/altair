@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { FolderOpen, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
+import { Feather, FolderOpen, Plug, RefreshCw, Shapes, ShieldCheck, Sparkles, Thermometer, Trash, TriangleAlert, Wrench, X, Zap } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
@@ -174,6 +174,18 @@ export function SettingsPanel({
 
           <Section>
             <ToolsSection value={settings.tools} onChange={(tools) => set('tools', tools)} />
+          </Section>
+
+          <Section>
+            <div className="field-row">
+              <div>
+                <div className="field-label">
+                  <Feather size={15} /> Light mode for local models
+                </div>
+                <p className="field-help">Leaves out diagrams and tools for models on your own PC, so the first word comes much sooner.</p>
+              </div>
+              <Switch on={settings.localLight} label="Light mode for local models" onToggle={() => set('localLight', !settings.localLight)} />
+            </div>
           </Section>
 
           <Section>

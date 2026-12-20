@@ -1,7 +1,9 @@
 //! The `run_command` tool and background processes, as `docs/CONTRACT-workspace.md` (section 3) describes.
 //!
 //! Commands run in PowerShell with no window. A command's whole process tree is killed on
-//! timeout, on cancel and when the app exits.
+//! timeout, on cancel and when the app exits. Every shell also goes into a Job Object that
+//! kills what is left in it when its last handle closes, so nothing outlives the app, even
+//! when the app crashes or is killed.
 
 use std::{
     collections::HashMap,
@@ -177,6 +179,91 @@ impl Utf8Stream {
     }
 }
 
+/* ---------------------------------------------------------------- job --- */
+
+/// A Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: when its handle closes (on drop,
+/// or by the OS when the app ends in any way), every process still in it is terminated.
+/// Children of a process in the job are in it too (breaking away isn't allowed).
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: a job handle is a kernel handle; the job functions may be called from any thread.
+unsafe impl Send for Job {}
+unsafe impl Sync for Job {}
+
+impl Job {
+    fn new() -> std::io::Result<Job> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: no security attributes and no name; the handle is checked before use.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = Job(handle);
+        // SAFETY: an all-zero JOBOBJECT_EXTENDED_LIMIT_INFORMATION is valid (no limits).
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is the struct this information class expects, with its size.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    /// Puts a process (and the children it starts from now on) in the job.
+    fn assign(&self, process: std::os::windows::io::RawHandle) -> bool {
+        // SAFETY: both handles are valid for the duration of the call.
+        unsafe { windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, process.cast()) != 0 }
+    }
+
+    /// Terminates every process in the job, then waits (up to `limit`) until they are gone.
+    fn terminate(&self, limit: Duration) {
+        // SAFETY: a valid job handle.
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+        let deadline = std::time::Instant::now() + limit;
+        while self.active().is_some_and(|n| n > 0) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How many processes in the job are still alive.
+    fn active(&self) -> Option<u32> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        // SAFETY: all-zero is a valid value of this plain struct, which the call fills in.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is the struct this information class expects, with its size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info.ActiveProcesses)
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and closed only here. Closing it kills what is left in the job.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /* ---------------------------------------------------------- processes --- */
 
 struct Proc {
@@ -186,6 +273,8 @@ struct Proc {
     /// For newest-first order when two start in the same millisecond.
     seq: u64,
     pid: Option<u32>,
+    /// Whether the shell went into the app's job (then it dies with the app even if `kill_all` never runs).
+    in_job: bool,
     background: bool,
     log: Mutex<Log>,
     done: watch::Sender<bool>,
@@ -207,10 +296,19 @@ impl Proc {
 }
 
 /// Every command that runs, by id. Foreground ones are forgotten when they finish.
-#[derive(Default)]
 pub struct Processes {
     procs: Mutex<HashMap<String, Arc<Proc>>>,
     seq: AtomicU64,
+    /// Held for the app's lifetime: every shell goes in, and the OS kills them all when it closes.
+    job: Option<Job>,
+    /// Set by [`Processes::kill_all`], and held while it runs, so a second call waits for the first.
+    closed: Mutex<bool>,
+}
+
+impl Default for Processes {
+    fn default() -> Self {
+        Processes { procs: Mutex::default(), seq: AtomicU64::default(), job: Job::new().ok(), closed: Mutex::new(false) }
+    }
 }
 
 pub type Sink = Arc<dyn Fn(CmdEvent) + Send + Sync>;
@@ -313,6 +411,9 @@ impl Processes {
         if self.get(&spec.id).is_some_and(|p| p.running()) {
             return Err(api_err(409, format!("A command with id {} is already running.", spec.id)));
         }
+        if *self.closed.lock().unwrap() {
+            return Err(api_err(503, "Altair is closing."));
+        }
         let mut child = Command::new(shell())
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!("{PREFIX}{}", spec.command))
@@ -325,6 +426,12 @@ impl Processes {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| api_err(500, format!("Could not start PowerShell: {e}")))?;
+        // Right after the spawn: PowerShell takes far longer to start up than this takes,
+        // so whatever the command starts is created inside the job.
+        let in_job = match (&self.job, child.raw_handle()) {
+            (Some(job), Some(handle)) => job.assign(handle),
+            _ => false,
+        };
 
         let proc = Arc::new(Proc {
             command: spec.command,
@@ -332,6 +439,7 @@ impl Processes {
             started_at: now_ms(),
             seq: self.seq.fetch_add(1, Ordering::Relaxed),
             pid: child.id(),
+            in_job,
             background: spec.background,
             log: Mutex::new(Log { running: true, ..Log::default() }),
             done: watch::channel(false).0,
@@ -405,16 +513,23 @@ impl Processes {
         }
     }
 
-    /// Kills every process tree still running (when the app exits).
+    /// Kills every process tree still running (when the app exits) and returns once they are gone.
+    /// A second call waits for the first and then does nothing; no command starts after it.
     pub fn kill_all(&self) {
+        let mut closed = self.closed.lock().unwrap();
+        if *closed {
+            return;
+        }
+        *closed = true;
+        // Everything in the job, including children whose parent already exited.
+        if let Some(job) = &self.job {
+            job.terminate(Duration::from_secs(3));
+        }
+        // Whatever couldn't be put in the job, one tree at a time (taskkill waits for its kills).
         let procs: Vec<Arc<Proc>> = self.procs.lock().unwrap().values().cloned().collect();
-        for proc in procs {
-            #[cfg(debug_assertions)]
-            eprintln!("altair-debug: kill_all pid={:?} running={}", proc.pid, proc.running());
+        for proc in procs.iter().filter(|p| !p.in_job) {
             if let Some(pid) = proc.pid.filter(|_| proc.running()) {
-                let r = taskkill(pid).status();
-                #[cfg(debug_assertions)]
-                eprintln!("altair-debug: taskkill {pid} -> {r:?}");
+                let _ = taskkill(pid).status();
             }
         }
     }
@@ -522,6 +637,30 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    #[test]
+    fn closing_the_job_kills_its_processes() {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        let job = Job::new().unwrap();
+        let mut child = std::process::Command::new(system32("PING.EXE"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        assert!(job.assign(child.as_raw_handle()));
+        assert_eq!(job.active(), Some(1));
+        let pid = child.id();
+        assert!(alive(pid));
+        drop(job);
+        let started = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(2), "ping {pid} outlived its job");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(child);
+        assert!(!alive(pid));
     }
 
     #[test]
@@ -681,5 +820,38 @@ mod tests {
         assert_eq!(ids, ["sleepy", "quick"]);
         procs.kill_all();
         assert!(eventually(|| !procs.output("sleepy").unwrap().running).await);
+        // A second call is harmless, and nothing starts after it.
+        procs.kill_all();
+        let (sink, _) = collector();
+        assert_eq!(procs.run(spec("late", "exit 0", true, Duration::from_secs(1)), sink).await.unwrap_err().status, 503);
+    }
+
+    #[tokio::test]
+    async fn kill_all_takes_down_children_whose_shell_is_gone() {
+        let procs = Processes::default();
+        let (sink, _) = collector();
+        // The shell starts ping and exits; only the job still knows about ping.
+        let command = "$p = Start-Process ping.exe -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -PassThru; Write-Output \"pid=$($p.Id)\"";
+        let r = procs.run(spec("orphan", command, true, Duration::from_secs(20)), sink).await.unwrap();
+        let pid: u32 = r.output.split("pid=").nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse().ok()).expect("ping's pid");
+        assert!(alive(pid));
+        let started = Instant::now();
+        procs.kill_all();
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert!(!alive(pid), "ping {pid} is still running");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_processes_kills_what_still_runs() {
+        let procs = Processes::default();
+        let (sink, _) = collector();
+        let command = "$p = Start-Process ping.exe -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -PassThru; \
+                       Write-Output \"pid=$($p.Id)\"; Start-Sleep -Seconds 60";
+        let r = procs.run(spec("bg", command, true, Duration::from_secs(3)), sink).await.unwrap();
+        assert!(r.running, "{r:?}");
+        let pid: u32 = r.output.split("pid=").nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse().ok()).expect("ping's pid");
+        // As when the app crashes: no kill_all, only the job's handle closing.
+        drop(procs);
+        assert!(eventually(|| !alive(pid)).await, "ping {pid} is still running");
     }
 }

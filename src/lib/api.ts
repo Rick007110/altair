@@ -132,6 +132,9 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
   if (tools?.length) body.tools = tools
   let stats: Stats | undefined
   let text = ''
+  let reasoningChars = 0
+  /** When the first text or thinking arrived: the prompt has been read by then. */
+  let firstAt: number | undefined
   let stop: string | undefined
   let native: unknown[] | undefined
   const notices: string[] = []
@@ -143,10 +146,13 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
   const onEvent = (e: StreamEvent): boolean => {
     switch (e.type) {
       case 'text':
+        if (e.text) firstAt ??= performance.now()
         text += e.text
         onDelta?.({ content: e.text })
         break
       case 'reasoning':
+        if (e.text) firstAt ??= performance.now()
+        reasoningChars += e.text.length
         onDelta?.({ reasoning: e.text })
         break
       case 'tool_call': {
@@ -187,11 +193,17 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
 
   if (!finished && !signal?.aborted) throw new ApiError('The stream ended unexpectedly. Try again.', 502)
 
+  const ttft = firstAt === undefined ? undefined : Math.round(firstAt - started)
   if (!stats) {
-    const ms = performance.now() - started
-    const tokens = Math.max(1, Math.round(text.length / 4))
-    stats = { tokens, tps: tokens / (ms / 1000), ms }
+    // No usage from the provider: estimate, over the time spent writing only. Reading the
+    // prompt (slow on a local GPU with a long chat) shows up as time to first word instead.
+    const end = performance.now()
+    const ms = end - started
+    const genMs = firstAt === undefined ? ms : end - firstAt
+    const tokens = Math.max(1, Math.round((text.length + reasoningChars) / 4))
+    stats = { tokens, tps: tokens / Math.max(genMs / 1000, 0.05), ms }
   }
+  if (ttft !== undefined) stats = { ...stats, ttft }
   // Some servers leave out ids; the history needs one to pair each call with its result.
   const toolCalls = calls.filter((c) => c && c.name).map((c) => ({ ...c, id: c.id || `call_${Math.random().toString(36).slice(2, 12)}` }))
   return { stats, text, stop, native, toolCalls, notice: notices.length ? notices.join(' ') : undefined }

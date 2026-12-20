@@ -6,6 +6,8 @@ export interface Stats {
   tps: number
   /** total wall time in ms */
   ms: number
+  /** Time to the first word (text or thinking) in ms, from when the request was sent. */
+  ttft?: number
 }
 
 export interface Msg {
@@ -121,6 +123,8 @@ export interface Settings {
   tools: ToolSettings
   /** Replies may draw diagrams, charts and widgets (and the model is told it can). */
   visuals: boolean
+  /** Models on the user's own PC get no visuals hint and no tools, so they answer sooner. */
+  localLight: boolean
 }
 
 export const NEW_TITLE = 'New chat'
