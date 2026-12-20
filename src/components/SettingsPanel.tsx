@@ -197,7 +197,7 @@ export function SettingsPanel({
                 <div className="field-label">
                   <Feather size={15} /> Light mode for local models
                 </div>
-                <p className="field-help">Leaves out diagrams and tools for models on your own PC, so the first word comes much sooner.</p>
+                <p className="field-help">Leaves out diagrams and the general tools for models on your own PC, so the first word comes much sooner. File tools still work when a chat has a folder.</p>
               </div>
               <Switch on={settings.localLight} label="Light mode for local models" onToggle={() => set('localLight', !settings.localLight)} />
             </div>

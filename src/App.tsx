@@ -5,7 +5,7 @@ import { WindowControls } from './components/WindowControls'
 import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
-import { activeTools, runTool, type ToolCtx } from './lib/tools'
+import { activeTools, runTool, toolByName, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
 import { NEW_TITLE, uid, type Attachment, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
@@ -400,8 +400,9 @@ export default function App() {
 
     const model = settings.model
     const light = lightFor(model)
-    // Light mode offers no tools, so the skills list and the workspace line are left out too.
-    const tools = light ? [] : activeTools(settings.tools, Boolean(workspace))
+    // Light mode keeps only the workspace tools (and only when the chat has a folder): no
+    // general tools, no skills list. Without a folder it offers no tools at all.
+    const tools = activeTools(settings.tools, Boolean(workspace)).filter((t) => !light || toolByName(t.name)?.workspace)
     // Built in the try below (attachments are read back first).
     let base: ApiMessage[] = []
     // Allowed during this reply, so it holds even before the chat's state catches up.
@@ -531,7 +532,7 @@ export default function App() {
     }
 
     try {
-      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), light ? undefined : workspace, light)
+      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), workspace, light)
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
