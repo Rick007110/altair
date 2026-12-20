@@ -7,6 +7,8 @@ import { ProvidersSection } from './ProvidersSection'
 import { EffortControl } from './EffortControl'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
+import { attachmentsUsage } from '../lib/api'
+import { formatBytes } from '../lib/attachments'
 import './workspace.css'
 
 interface Props {
@@ -36,6 +38,19 @@ export function SettingsPanel({
   toast,
 }: Props) {
   const [confirm, setConfirm] = useState(false)
+  /** Attachment files kept on this PC; null until known (or when Rust can't say). */
+  const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null)
+  const [usageEpoch, setUsageEpoch] = useState(0)
+  useEffect(() => {
+    let live = true
+    attachmentsUsage().then(
+      (u) => live && setUsage(u),
+      () => live && setUsage(null),
+    )
+    return () => {
+      live = false
+    }
+  }, [chatCount, usageEpoch])
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v })
 
   const panel = useRef<HTMLElement>(null)
@@ -205,7 +220,13 @@ export function SettingsPanel({
           <Section>
             <div className="field-label">Data</div>
             <p className="field-help">
-              {chatCount} {chatCount === 1 ? 'conversation' : 'conversations'} saved on this PC.
+              {chatCount} {chatCount === 1 ? 'conversation' : 'conversations'} saved on this PC
+              {usage && usage.count > 0 ? (
+                <>
+                  , with {usage.count} {usage.count === 1 ? 'attachment' : 'attachments'} ({formatBytes(usage.bytes)})
+                </>
+              ) : null}
+              .
             </p>
             <button
               className={`danger-btn ${confirm ? 'danger-btn--confirm' : ''}`}
@@ -214,6 +235,8 @@ export function SettingsPanel({
                 if (!confirm) return setConfirm(true)
                 onClearAll()
                 setConfirm(false)
+                // The files are deleted in the background; look again once that's had a moment.
+                window.setTimeout(() => setUsageEpoch((n) => n + 1), 600)
               }}
               onMouseLeave={() => setConfirm(false)}
             >

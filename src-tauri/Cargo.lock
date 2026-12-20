@@ -1566,9 +1566,11 @@ name = "harness"
 version = "0.2.1"
 dependencies = [
  "anthropic",
+ "base64 0.23.1",
  "dunce",
  "encoding_rs",
  "futures-util",
+ "getrandom 0.3.4",
  "globset",
  "ignore",
  "keyring-core",

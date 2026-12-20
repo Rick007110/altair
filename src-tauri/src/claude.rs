@@ -10,11 +10,12 @@ use anthropic::{
     streaming::BetaMessageAccumulator,
     types::{
         beta::messages::{
-            BetaAssistantMessageParam, BetaContentBlockDelta as Delta, BetaContentBlockParam,
-            BetaContentBlockStartEventContentBlock as Block, BetaEffortLevel, BetaFallbacksParam, BetaMessageContentParam,
-            BetaMessageParam, BetaMessageStreamEvent as Sse, BetaOutputConfig, BetaTextBlockParam,
-            BetaThinkingConfigAdaptive, BetaThinkingDisplayMode, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam,
-            BetaToolUseBlockParam, MessageCreateParams,
+            BetaAssistantMessageParam, BetaBase64ImageSourceMediaType, BetaContentBlockDelta as Delta, BetaContentBlockParam,
+            BetaContentBlockStartEventContentBlock as Block, BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParam,
+            BetaImageBlockParamSource, BetaMessageContentParam, BetaMessageParam, BetaMessageStreamEvent as Sse,
+            BetaOutputConfig, BetaTextBlockParam, BetaThinkingConfigAdaptive, BetaThinkingDisplayMode, BetaTool,
+            BetaToolInputSchema, BetaToolResultBlockParam, BetaToolResultBlockParamContentItem, BetaToolUseBlockParam,
+            MessageCreateParams,
         },
         models::{ModelInfoLifecycle, ModelListParams},
     },
@@ -24,7 +25,7 @@ use tokio::sync::Notify;
 
 use crate::{
     ApiError, ApiResult, Model, Target, api_err,
-    providers::{self, Event, text_of, tool_calls, tool_defs},
+    providers::{self, Event, Image, image_part, images_of, text_of, tool_calls, tool_defs},
 };
 
 /// `max_tokens` when the UI doesn't set a reply length.
@@ -117,6 +118,7 @@ pub async fn models(client: &Client) -> ApiResult<Vec<Model>> {
             provider: "anthropic",
             owner: "Anthropic".into(),
             context: m.max_input_tokens.and_then(|n| u64::try_from(n).ok()),
+            vision: true,
         });
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -195,22 +197,58 @@ fn assistant_content(m: &Value, thinking: bool, flat: bool) -> Option<BetaMessag
     Some(BetaMessageContentParam::Blocks(blocks))
 }
 
+/// An image part as Claude's image block (base64 source).
+fn image_block(image: &Image) -> BetaImageBlockParam {
+    BetaImageBlockParam::new(BetaImageBlockParamSource::base64(image.data, BetaBase64ImageSourceMediaType::from_raw(image.mime)))
+}
+
+/// A user message's content: its text as one string, or text and image blocks in their order when
+/// it has images. `None` when there is nothing to send.
+fn user_content(content: &Value) -> Option<BetaMessageContentParam> {
+    let parts = match content {
+        Value::Array(parts) if !images_of(content).is_empty() => parts,
+        _ => {
+            let text = text_of(content);
+            return (!text.trim().is_empty()).then(|| text.into());
+        }
+    };
+    let blocks: Vec<BetaContentBlockParam> = parts
+        .iter()
+        .filter_map(|p| match image_part(p) {
+            Some(image) => Some(image_block(&image).into()),
+            None => p["text"].as_str().filter(|t| !t.trim().is_empty()).map(|t| BetaTextBlockParam::new(t).into()),
+        })
+        .collect();
+    Some(BetaMessageContentParam::Blocks(blocks))
+}
+
 /// Tool results waiting to be sent as one user message.
 #[derive(Default)]
 struct Results {
     blocks: Vec<BetaContentBlockParam>,
     flat: Vec<String>,
+    /// Images of flattened results, sent after their text.
+    flat_images: Vec<BetaContentBlockParam>,
 }
 
 impl Results {
     fn add(&mut self, m: &Value, flat: bool) {
+        let images = images_of(&m["content"]);
         if flat {
             self.flat.push(providers::flat_result(m));
+            self.flat_images.extend(images.iter().map(|i| image_block(i).into()));
             return;
         }
         let content = text_of(&m["content"]);
         let mut result = BetaToolResultBlockParam::new(m["tool_call_id"].as_str().unwrap_or_default());
-        if !content.is_empty() {
+        if !images.is_empty() {
+            if !content.is_empty() {
+                result = result.add_block(BetaToolResultBlockParamContentItem::text(content));
+            }
+            for image in &images {
+                result = result.add_block(image_block(image));
+            }
+        } else if !content.is_empty() {
             result = result.content(content);
         }
         if m["is_error"].as_bool() == Some(true) {
@@ -224,7 +262,14 @@ impl Results {
             messages.push(BetaMessageParam::user(std::mem::take(&mut self.blocks)));
         }
         if !self.flat.is_empty() {
-            messages.push(BetaMessageParam::user(std::mem::take(&mut self.flat).join("\n\n")));
+            let text = std::mem::take(&mut self.flat).join("\n\n");
+            if self.flat_images.is_empty() {
+                messages.push(BetaMessageParam::user(text));
+            } else {
+                let mut blocks: Vec<BetaContentBlockParam> = vec![BetaTextBlockParam::new(text).into()];
+                blocks.append(&mut self.flat_images);
+                messages.push(BetaMessageParam::user(blocks));
+            }
         }
     }
 }
@@ -263,13 +308,13 @@ pub fn params(model: &str, body: &Value, attempt: Attempt) -> MessageCreateParam
             }
             continue;
         }
-        let text = text_of(&m["content"]);
-        if text.trim().is_empty() {
-            continue;
-        }
-        match role {
-            Some("system") => system.push(text),
-            _ => messages.push(BetaMessageParam::user(text)),
+        if role == Some("system") {
+            let text = text_of(&m["content"]);
+            if !text.trim().is_empty() {
+                system.push(text);
+            }
+        } else if let Some(content) = user_content(&m["content"]) {
+            messages.push(BetaMessageParam::user(content));
         }
     }
     results.flush(&mut messages);
@@ -682,6 +727,45 @@ mod tests {
     }
 
     #[test]
+    fn maps_images() {
+        let png = |data: &str| json!({"type": "image", "mime": "image/png", "data": data});
+        let block = |media: &str, data: &str| json!({"type": "image", "source": {"type": "base64", "data": data, "media_type": media}});
+        let body = json!({
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "What's this?"}, {"type": "text", "text": " "},
+                                             png("iVBO"), {"type": "image", "mime": "image/webp", "data": "UklG"}]},
+                {"role": "assistant", "content": "Checking.", "tool_calls": [
+                    {"id": "toolu_1", "name": "screenshot", "arguments": "{}"},
+                    {"id": "toolu_2", "name": "screenshot", "arguments": "{}"}
+                ]},
+                {"role": "tool", "tool_call_id": "toolu_1", "name": "screenshot", "content": [{"type": "text", "text": "Page one"}, png("AAA")]},
+                {"role": "tool", "tool_call_id": "toolu_2", "name": "screenshot", "content": [png("BBB")], "is_error": true},
+                {"role": "user", "content": [{"type": "text", "text": "Only"}, {"type": "text", "text": "text"}]}
+            ],
+            "tools": [{"name": "screenshot", "description": "", "parameters": {"type": "object"}}]
+        });
+        let p = serde_json::to_value(params("claude-opus-5-5", &body, Attempt::FIRST)).unwrap();
+        assert_eq!(p["messages"][0], json!({"role": "user", "content": [
+            {"type": "text", "text": "What's this?"}, block("image/png", "iVBO"), block("image/webp", "UklG")
+        ]}));
+        assert_eq!(p["messages"][2], json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "Page one"}, block("image/png", "AAA")]},
+            {"type": "tool_result", "tool_use_id": "toolu_2", "content": [block("image/png", "BBB")], "is_error": true}
+        ]}));
+        assert_eq!(p["messages"][3], json!({"role": "user", "content": "Only\n\ntext"}));
+
+        // Without tools: results as text, their images after it; user images stay.
+        let mut flat = body.clone();
+        flat["tools"] = json!([]);
+        let p = serde_json::to_value(params("claude-opus-5-5", &flat, Attempt::FIRST)).unwrap();
+        assert_eq!(p["messages"][0]["content"][1], block("image/png", "iVBO"));
+        assert_eq!(p["messages"][2], json!({"role": "user", "content": [
+            {"type": "text", "text": "Result of screenshot: Page one\n\nResult of screenshot: Error: "},
+            block("image/png", "AAA"), block("image/png", "BBB")
+        ]}));
+    }
+
+    #[test]
     fn maps_tool_calls_and_native() {
         assert_eq!(
             json_of(&map_all(&tool_events(false))),
@@ -844,8 +928,8 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&models).unwrap(),
             concat!(
-                r#"[{"id":"anthropic:claude-haiku-4-5","provider":"anthropic","owner":"Anthropic","context":null},"#,
-                r#"{"id":"anthropic:claude-opus-5-5","provider":"anthropic","owner":"Anthropic","context":1000000}]"#
+                r#"[{"id":"anthropic:claude-haiku-4-5","provider":"anthropic","owner":"Anthropic","context":null,"vision":true},"#,
+                r#"{"id":"anthropic:claude-opus-5-5","provider":"anthropic","owner":"Anthropic","context":1000000,"vision":true}]"#
             )
         );
         assert!(mock.requests()[1].query_pairs().contains(&("after_id".into(), "claude-2".into())));

@@ -2,13 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { ArrowDown, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
-import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage } from './lib/api'
+import { ApiError, appReady, getModels, getProviders, splitThink, streamChat, type ApiMessage, type Content } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
 import { activeTools, runTool, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
-import { NEW_TITLE, uid, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
+import { NEW_TITLE, uid, type Attachment, type Chat, type ModelInfo, type Msg, type ProviderProblem, type ProviderState, type Round, type ToolRun } from './lib/types'
+import { attachmentIds, buildParts, removeAttachments } from './lib/attachments'
 import { Background } from './components/Background'
 import { Sidebar } from './components/Sidebar'
 import { ModelPicker } from './components/ModelPicker'
@@ -61,6 +62,13 @@ function titleFromText(text: string) {
   const cut = sentence.slice(0, TITLE_MAX - 1)
   const space = cut.lastIndexOf(' ')
   return `${(space > TITLE_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s.,;:!?\-–—]+$/, '')}…`
+}
+
+/** A title for a message that has only files: their names (contract §5). */
+function titleFromFiles(files: Attachment[]) {
+  const names = files.map((f) => f.name.replace(/\.[^.]+$/, ''))
+  const joined = names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and ')
+  return titleFromText(joined) || 'Attachments'
 }
 
 /** A tool's outcome as the history message the model reads. */
@@ -288,8 +296,11 @@ export default function App() {
    */
   const lightFor = (model: string) => settings.localLight && providerMeta(providerOf(model)).kind === 'local'
 
-  /** `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills. */
-  const toApi = (history: Msg[], withSkills = false, workspace?: string, light = false): ApiMessage[] => {
+  /**
+   * `withSkills`: the reply offers use_skill, so the model gets the list of enabled skills.
+   * Async because attachments are read back (from the cache or Rust) to build the parts.
+   */
+  const toApi = async (history: Msg[], withSkills = false, workspace?: string, light = false): Promise<ApiMessage[]> => {
     const out: ApiMessage[] = []
     if (settings.systemPrompt.trim()) out.push({ role: 'system', content: settings.systemPrompt.trim() })
     // Static text, the same on every request, so cached and preserved thinking stay valid.
@@ -298,18 +309,33 @@ export default function App() {
     if (skillList) out.push({ role: 'system', content: skillList })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
     if (workspace) out.push({ role: 'system', content: workspaceLine(workspace) })
-    for (const m of history) {
-      if (m.error) continue
-      // Tool rounds go back as assistant tool calls, each followed by its results.
-      if (m.role === 'assistant' && m.rounds?.length) for (const r of m.rounds) out.push(...roundToApi(r))
-      let content = m.role === 'assistant' ? splitThink(m.content).answer : m.content
-      // A skill picked with "/" rides along in that message itself (some providers hoist
-      // system messages to the top, which would make it apply to the whole chat).
-      const picked = m.role === 'user' && m.skill ? findSkill(getSkills(), m.skill) : undefined
-      if (picked) content = `${skillTurnMessage(picked)}\n\n---\n\n${content}`
-      if (content.trim()) out.push({ role: m.role, content })
-    }
+    // Every message's files are read at once; each lands back in its own message.
+    const parts = await Promise.all(
+      history.map((m) => (m.role === 'user' && !m.error && m.attachments?.length ? buildParts(userText(m), m.attachments) : null)),
+    )
+    history.forEach((m, i) => {
+      if (m.error) return
+      if (m.role === 'assistant') {
+        // Tool rounds go back as assistant tool calls, each followed by its results.
+        if (m.rounds?.length) for (const r of m.rounds) out.push(...roundToApi(r))
+        const content = splitThink(m.content).answer
+        if (content.trim()) out.push({ role: 'assistant', content })
+        return
+      }
+      const content: Content = parts[i] ?? userText(m)
+      if (typeof content === 'string' ? content.trim() : content.length) out.push({ role: 'user', content })
+    })
     return out
+  }
+
+  /**
+   * A user message's text as the model reads it. A skill picked with "/" rides along in the
+   * message itself (some providers hoist system messages to the top, which would make it
+   * apply to the whole chat).
+   */
+  const userText = (m: Msg) => {
+    const picked = m.skill ? findSkill(getSkills(), m.skill) : undefined
+    return picked ? `${skillTurnMessage(picked)}\n\n---\n\n${m.content}` : m.content
   }
 
   /** A quick model from the same provider as `model`, so titles never go to another provider. */
@@ -376,7 +402,8 @@ export default function App() {
     const light = lightFor(model)
     // Light mode offers no tools, so the skills list and the workspace line are left out too.
     const tools = light ? [] : activeTools(settings.tools, Boolean(workspace))
-    const base = toApi(history, tools.some((t) => t.name === 'use_skill'), light ? undefined : workspace, light)
+    // Built in the try below (attachments are read back first).
+    let base: ApiMessage[] = []
     // Allowed during this reply, so it holds even before the chat's state catches up.
     const allowed = new Set<string>()
     // File cards waiting in this reply: "Allow for this chat" on one answers the others too.
@@ -504,6 +531,8 @@ export default function App() {
     }
 
     try {
+      base = await toApi(history, tools.some((t) => t.name === 'use_skill'), light ? undefined : workspace, light)
+      if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
       for (let round = 0; ; round++) {
@@ -644,7 +673,14 @@ export default function App() {
 
       const chat = chatsRef.current.find((c) => c.id === chatId)
       const firstUser = history.find((m) => m.role === 'user')
-      if (chat?.title === NEW_TITLE && firstUser) makeTitle(chatId, model, firstUser.content, splitThink(content).answer)
+      // Titles ignore attachments; a message with only files is named after them.
+      if (chat?.title === NEW_TITLE && firstUser) {
+        if (firstUser.content.trim()) makeTitle(chatId, model, firstUser.content, splitThink(content).answer)
+        else if (firstUser.attachments?.length) {
+          const title = titleFromFiles(firstUser.attachments)
+          setChats((cs) => cs.map((c) => (c.id === chatId && c.title === NEW_TITLE ? { ...c, title } : c)))
+        }
+      }
     } catch (e) {
       cancelAnimationFrame(frame)
       markThought()
@@ -667,10 +703,10 @@ export default function App() {
     }
   }
 
-  const send = (text: string, skill?: string) => {
+  const send = (text: string, skill?: string, attachments?: Attachment[]) => {
     if (streaming || !settings.model) return
     const now = Date.now()
-    const userMsg: Msg = { id: uid(), role: 'user', content: text, skill, createdAt: now }
+    const userMsg: Msg = { id: uid(), role: 'user', content: text, skill, createdAt: now, ...(attachments?.length ? { attachments } : {}) }
     const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
 
     let chatId = activeId
@@ -720,6 +756,9 @@ export default function App() {
 
   const deleteChat = (id: string) => {
     if (streaming?.chatId === id) stop()
+    // Its files go with it.
+    const gone = chatsRef.current.find((c) => c.id === id)
+    if (gone) removeAttachments(attachmentIds(gone.messages))
     setChats((cs) => cs.filter((c) => c.id !== id))
     if (id === activeId) setActiveId(null)
   }
@@ -910,6 +949,7 @@ export default function App() {
                   onStop={stop}
                   onError={toast}
                   onListening={setListening}
+                  canSee={models.find((m) => m.id === settings.model)?.vision === true}
                   above={
                     settings.tools.enabled ? (
                       <WorkspaceChip
@@ -938,6 +978,7 @@ export default function App() {
                     toast={toast}
                     onClearAll={() => {
                       stop()
+                      removeAttachments(chatsRef.current.flatMap((c) => attachmentIds(c.messages)))
                       setChats([])
                       setActiveId(null)
                     }}

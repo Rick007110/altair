@@ -8,9 +8,22 @@ export type ToolDef = { name: string; description: string; parameters: Record<st
 /** One tool call the model made; `arguments` is raw JSON text. */
 export type ToolCall = { id: string; name: string; arguments: string }
 
+/** An image the model can see (docs/CONTRACT-attachments.md §3). `data` is base64 without a `data:` prefix. */
+export type ImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/** One piece of a message's content: user and tool messages may carry a list of these instead of a string. */
+export type Part = { type: 'text'; text: string } | { type: 'image'; mime: ImageMime; data: string }
+
+/** A message's content: plain text, or text and image parts. */
+export type Content = string | Part[]
+
+/** The text of a content value: the string itself, or its text parts joined. */
+export const textOf = (c: Content) => (typeof c === 'string' ? c : c.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n'))
+
 /** The neutral message format every backend translates (contract §2). */
 export type ApiMessage =
-  | { role: 'system' | 'user'; content: string }
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: Content }
   | {
       role: 'assistant'
       content: string
@@ -18,7 +31,7 @@ export type ApiMessage =
       /** Claude only: this turn's content blocks, sent back unchanged within one reply. Never stored. */
       native?: unknown[]
     }
-  | { role: 'tool'; tool_call_id: string; name: string; content: string; is_error?: boolean }
+  | { role: 'tool'; tool_call_id: string; name: string; content: Content; is_error?: boolean }
 
 /** True inside the Windows app. Altair is app-only: in a plain browser main.tsx shows a notice instead. */
 export const IS_APP = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -355,3 +368,19 @@ export interface ProcessInfo {
 export const listProcesses = () => call<ProcessInfo[]>('list_processes')
 export const processLog = (id: string) => call<{ output: string; running: boolean; code: number | null }>('process_log', { id })
 export const removeProcess = (id: string) => call<void>('remove_process', { id })
+
+/* ---------- attachments (docs/CONTRACT-attachments.md §2) ---------- */
+
+export interface SavedAttachment {
+  id: string
+  mime: string
+  size: number
+}
+
+/** Stores one attachment's bytes as a file in the app's data folder. */
+export const saveAttachment = (bytes: Uint8Array, mime: string, name: string) =>
+  call<SavedAttachment>('save_attachment', bytes, { 'x-mime': mime, 'x-name': encodeURIComponent(name) })
+/** `data` is base64. A deleted (or unknown) id is a 404. */
+export const readAttachment = (id: string) => call<{ mime: string; data: string }>('read_attachment', { id })
+export const deleteAttachments = (ids: string[]) => (ids.length ? call<void>('delete_attachments', { ids }) : Promise.resolve())
+export const attachmentsUsage = () => call<{ count: number; bytes: number }>('attachments_usage')

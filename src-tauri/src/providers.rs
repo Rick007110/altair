@@ -182,6 +182,48 @@ pub fn clean_url(url: &str) -> Option<String> {
     (!rest.is_empty() && !rest.contains(char::is_whitespace)).then(|| url.to_string())
 }
 
+/* ------------------------------------------------------------- vision --- */
+
+/// Names of local and custom models that can see (matched anywhere in the name, any case).
+const VISION_NAMES: &[&str] = &[
+    "vision", "llava", "moondream", "pixtral", "gemma-3", "gemma3", "gemma-4", "gemma4", "llama-4", "llama4", "minicpm-v",
+    "qwen2.5-vl", "qwen3-vl", "mistral-small-3.1", "mistral-small-3.2", "mistral-small3.1", "mistral-small3.2",
+    "granite-vision", "phi-4-multimodal", "internvl",
+];
+
+/// `vl` as a word of its own (`qwen2-vl`, `qwen2.5vl:7b`), not inside one (`evolve`).
+fn has_vl(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    name.match_indices("vl").any(|(i, _)| {
+        let before = i.checked_sub(1).map(|j| bytes[j]);
+        let after = bytes.get(i + 2).copied();
+        !before.is_some_and(|b| b.is_ascii_alphabetic()) && !after.is_some_and(|b| b.is_ascii_alphabetic())
+    })
+}
+
+/// `o1`, `o3` and their dated snapshots (`o3-2025-04-16`), not `o3-mini`.
+fn is_o_model(name: &str, base: &str) -> bool {
+    name.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit() || b == b'-')))
+}
+
+/// A best guess at whether a model can see images, from its provider and name.
+pub fn vision(provider: &str, model: &str) -> bool {
+    let name = model.to_lowercase();
+    match provider {
+        "anthropic" => true,
+        "openai" => {
+            ["gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-5", "o4"].iter().any(|p| name.starts_with(p))
+                || is_o_model(&name, "o1")
+                || is_o_model(&name, "o3")
+        }
+        "xai" => name.starts_with("grok-4") || name.contains("vision"),
+        "groq" => ["llama-4", "vision", "scout", "maverick"].iter().any(|w| name.contains(w)),
+        "deepseek" => false,
+        _ => has_vl(&name) || VISION_NAMES.iter().any(|w| name.contains(w)),
+    }
+}
+
 /* ------------------------------------------------------------- events --- */
 
 /// What the UI receives while a reply streams, whatever the provider.
@@ -240,13 +282,54 @@ pub fn tool_defs(body: &Value) -> &[Value] {
     body["tools"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Plain text of a UI message (a string, or OpenAI-style text parts).
+/// Plain text of a UI message: a string, or its text parts joined by a blank line (image parts
+/// are left out).
 pub fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect(),
+        Value::Array(parts) => {
+            let texts: Vec<&str> = parts.iter().filter_map(|p| p["text"].as_str()).filter(|t| !t.is_empty()).collect();
+            texts.join("\n\n")
+        }
         _ => String::new(),
     }
+}
+
+/// An image part of a UI message: `{ type: "image", mime, data }`, data in base64.
+pub struct Image<'a> {
+    pub mime: &'a str,
+    pub data: &'a str,
+}
+
+/// The image parts of a UI message's content (none for a string).
+pub fn images_of(content: &Value) -> Vec<Image<'_>> {
+    content.as_array().into_iter().flatten().filter_map(image_part).collect()
+}
+
+/// One part as an image, if it is an image part with data.
+pub fn image_part(part: &Value) -> Option<Image<'_>> {
+    if part["type"] != "image" {
+        return None;
+    }
+    let data = part["data"].as_str().filter(|d| !d.is_empty())?;
+    Some(Image { mime: part["mime"].as_str().unwrap_or("image/png"), data })
+}
+
+/// True when any message of the request carries an image.
+pub fn has_images(body: &Value) -> bool {
+    body["messages"].as_array().into_iter().flatten().any(|m| !images_of(&m["content"]).is_empty())
+}
+
+/// What the user sees when a model refuses images.
+pub const NO_VISION: &str = "This model can't see images. Pick a model with the eye in the model picker, or remove the image.";
+
+/// True when a 400 says the model can't take images.
+pub fn rejects_images(status: u16, message: &str) -> bool {
+    let message = message.to_lowercase();
+    let names_images = ["image", "vision", "multimodal", "image_url"].iter().any(|w| message.contains(w))
+        && ["support", "not", "cannot", "invalid"].iter().any(|w| message.contains(w));
+    // Groq's text-only models: "messages[1].content must be a string" (only asked when we sent images).
+    status == 400 && (names_images || message.contains("content must be a string"))
 }
 
 /// The tool calls of an assistant message, if it has any.
@@ -294,28 +377,88 @@ impl Attempt {
     pub const FIRST: Attempt = Attempt { temperature: true, tools: true };
 }
 
+fn openai_image(image: &Image) -> Value {
+    json!({ "type": "image_url", "image_url": { "url": format!("data:{};base64,{}", image.mime, image.data) } })
+}
+
+/// A user message's content in OpenAI's format: a string as it is; parts as text and `image_url`
+/// parts in their order, or one string when there are no images.
+fn openai_user_content(content: &Value) -> Value {
+    let Value::Array(parts) = content else { return content.clone() };
+    if images_of(content).is_empty() {
+        return Value::from(text_of(content));
+    }
+    let parts: Vec<Value> = parts
+        .iter()
+        .filter_map(|p| match image_part(p) {
+            Some(image) => Some(openai_image(&image)),
+            None => p["text"].as_str().filter(|t| !t.is_empty()).map(|text| json!({ "type": "text", "text": text })),
+        })
+        .collect();
+    Value::Array(parts)
+}
+
+/// `[2 images follow in the next message]`
+fn images_note(n: usize) -> String {
+    if n == 1 { "[1 image follows in the next message]".into() } else { format!("[{n} images follow in the next message]") }
+}
+
+/// A run of tool results waiting to be closed: their text (when flattened) and their images, which
+/// a tool message can't carry and so go in a user message after the run.
+#[derive(Default)]
+struct ToolRun {
+    flat: Vec<String>,
+    images: Vec<Value>,
+}
+
+impl ToolRun {
+    fn flush(&mut self, out: &mut Vec<Value>) {
+        let images = std::mem::take(&mut self.images);
+        if !self.flat.is_empty() {
+            let text = std::mem::take(&mut self.flat).join("\n\n");
+            if images.is_empty() {
+                out.push(json!({ "role": "user", "content": text }));
+            } else {
+                let mut parts = vec![json!({ "type": "text", "text": text })];
+                parts.extend(images);
+                out.push(json!({ "role": "user", "content": parts }));
+            }
+        } else if !images.is_empty() {
+            let mut parts = vec![json!({ "type": "text", "text": "Images from the tool results above:" })];
+            parts.extend(images);
+            out.push(json!({ "role": "user", "content": parts }));
+        }
+    }
+}
+
 /// The UI's messages in OpenAI's format. With `flat`, tool calls and results become plain text
 /// (a request without tools); consecutive results then share one user message, so roles still
-/// alternate for chat templates that insist on it.
+/// alternate for chat templates that insist on it. Images in tool results follow the run of
+/// results in a user message (in that same message when flat).
 pub fn openai_messages(body: &Value, flat: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    let mut in_results = false;
+    let mut run = ToolRun::default();
     for m in body["messages"].as_array().into_iter().flatten() {
         let role = m["role"].as_str().unwrap_or("user");
-        let was_results = std::mem::replace(&mut in_results, false);
-        match role {
-            "tool" if flat => {
-                let text = flat_result(m);
-                match out.last_mut() {
-                    Some(last) if was_results => {
-                        let joined = format!("{}\n\n{text}", last["content"].as_str().unwrap_or_default());
-                        last["content"] = Value::from(joined);
-                    }
-                    _ => out.push(json!({ "role": "user", "content": text })),
-                }
-                in_results = true;
+        if role == "tool" {
+            let images = images_of(&m["content"]);
+            if flat {
+                run.flat.push(flat_result(m));
+            } else {
+                let text = result_text(m);
+                let content = match (images.len(), text.is_empty()) {
+                    (0, _) => text,
+                    (n, true) => images_note(n),
+                    (n, false) => format!("{text}\n\n{}", images_note(n)),
+                };
+                out.push(json!({ "role": "tool", "tool_call_id": m["tool_call_id"], "content": content }));
             }
-            "tool" => out.push(json!({ "role": "tool", "tool_call_id": m["tool_call_id"], "content": result_text(m) })),
+            run.images.extend(images.iter().map(openai_image));
+            continue;
+        }
+        run.flush(&mut out);
+        match role {
+            "user" => out.push(json!({ "role": "user", "content": openai_user_content(&m["content"]) })),
             "assistant" if !tool_calls(m).is_empty() => {
                 if flat {
                     out.push(json!({ "role": "assistant", "content": flat_assistant(m) }));
@@ -333,6 +476,7 @@ pub fn openai_messages(body: &Value, flat: bool) -> Vec<Value> {
             _ => out.push(json!({ "role": role, "content": m["content"] })),
         }
     }
+    run.flush(&mut out);
     out
 }
 
@@ -621,6 +765,176 @@ mod tests {
         let p = find("anthropic").unwrap();
         assert!(matches!(p.kind, Kind::Anthropic) && !p.url_editable && !p.key.as_ref().unwrap().optional);
         assert_eq!(json(&[Event::Notice { text: "hi".into() }]), r#"[{"type":"notice","text":"hi"}]"#);
+    }
+
+    fn png(data: &str) -> Value {
+        json!({"type": "image", "mime": "image/png", "data": data})
+    }
+
+    #[test]
+    fn reads_text_of_parts() {
+        assert_eq!(text_of(&json!("Hi")), "Hi");
+        assert_eq!(text_of(&json!([{"type": "text", "text": "Look"}, png("AAA"), {"type": "text", "text": ""}, {"type": "text", "text": "File: a.txt"}])), "Look\n\nFile: a.txt");
+        assert_eq!(text_of(&json!([png("AAA")])), "");
+        assert_eq!(text_of(&Value::Null), "");
+        assert_eq!(images_of(&json!("Hi")).len(), 0);
+        // An image part without data is no image.
+        assert_eq!(images_of(&json!([png("AAA"), png(""), {"type": "image", "mime": "image/gif"}])).len(), 1);
+    }
+
+    #[test]
+    fn sends_user_images_as_image_url() {
+        let body = json!({"messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": [{"type": "text", "text": "What's this?"}, {"type": "text", "text": "File: a.txt\n```txt\nhi\n```"},
+                                         png("iVBO"), {"type": "image", "mime": "image/jpeg", "data": "/9j/"}]},
+            {"role": "assistant", "content": "A cat."},
+            {"role": "user", "content": [{"type": "text", "text": "Only"}, {"type": "text", "text": "text"}]},
+            {"role": "user", "content": "Plain"}
+        ]});
+        assert!(has_images(&body));
+        assert_eq!(openai_messages(&body, false), vec![
+            json!({"role": "system", "content": "Be brief."}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "What's this?"},
+                {"type": "text", "text": "File: a.txt\n```txt\nhi\n```"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBO"}},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/"}}
+            ]}),
+            json!({"role": "assistant", "content": "A cat."}),
+            // Text parts only: one string.
+            json!({"role": "user", "content": "Only\n\ntext"}),
+            json!({"role": "user", "content": "Plain"}),
+        ]);
+        // The flattened retry keeps them.
+        assert_eq!(openai_messages(&body, true)[1], openai_messages(&body, false)[1]);
+        assert!(!has_images(&tool_body()));
+    }
+
+    fn screenshot_body() -> Value {
+        json!({
+            "messages": [
+                {"role": "user", "content": "Show me both pages"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "name": "screenshot", "arguments": "{}"},
+                    {"id": "c2", "name": "screenshot", "arguments": "{}"},
+                    {"id": "c3", "name": "calculate", "arguments": "{}"}
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "name": "screenshot", "content": [{"type": "text", "text": "Page one"}, png("AAA")]},
+                {"role": "tool", "tool_call_id": "c2", "name": "screenshot", "content": [png("BBB"), png("CCC")]},
+                {"role": "tool", "tool_call_id": "c3", "name": "calculate", "content": "1 = 1"},
+                {"role": "assistant", "content": "Here they are."}
+            ],
+            "tools": [{"name": "screenshot", "description": "", "parameters": {"type": "object"}}]
+        })
+    }
+
+    #[test]
+    fn moves_tool_images_into_a_user_message() {
+        let image = |d: &str| json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{d}")}});
+        let b = openai_body(find("openai").unwrap(), "gpt-5", &screenshot_body(), Attempt::FIRST);
+        assert_eq!(b["messages"], json!([
+            {"role": "user", "content": "Show me both pages"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}},
+                {"id": "c3", "type": "function", "function": {"name": "calculate", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "Page one\n\n[1 image follows in the next message]"},
+            {"role": "tool", "tool_call_id": "c2", "content": "[2 images follow in the next message]"},
+            {"role": "tool", "tool_call_id": "c3", "content": "1 = 1"},
+            {"role": "user", "content": [{"type": "text", "text": "Images from the tool results above:"}, image("AAA"), image("BBB"), image("CCC")]},
+            {"role": "assistant", "content": "Here they are."}
+        ]));
+
+        // Flattened: the results' text, then their images, in one user message.
+        let flat = openai_messages(&screenshot_body(), true);
+        assert_eq!(flat.len(), 4);
+        assert_eq!(flat[2], json!({"role": "user", "content": [
+            {"type": "text", "text": "Result of screenshot: Page one\n\nResult of screenshot: \n\nResult of calculate: 1 = 1"},
+            image("AAA"), image("BBB"), image("CCC")
+        ]}));
+
+        // A run of results at the end of the history still gets its images.
+        let mut body = screenshot_body();
+        body["messages"].as_array_mut().unwrap().pop();
+        let m = openai_messages(&body, false);
+        assert_eq!(m.last().unwrap()["content"][0]["text"], "Images from the tool results above:");
+    }
+
+    #[test]
+    fn maps_image_errors() {
+        for message in ["Image input is not supported for this model", "image_url is only supported by certain models",
+                        "This model does not support vision", "Model cannot process multimodal input",
+                        "Invalid content type. image_url is only supported by certain models.", "messages[1].content: images are not supported", "messages[1].content must be a string"] {
+            assert!(rejects_images(400, message), "{message}");
+        }
+        for (status, message) in [(400, "temperature is not supported"), (401, "image not supported"), (400, "Image too large: 30 MB"),
+                                  (400, "tools are not supported"), (500, "vision is not supported")] {
+            assert!(!rejects_images(status, message), "{status} {message}");
+        }
+        // Never the tool retry for it: the images would be dropped quietly.
+        assert!(retry(Attempt::FIRST, &screenshot_body(), 400, "Image input is not supported").is_none());
+        assert!(NO_VISION.starts_with("This model can't see images."));
+    }
+
+    #[test]
+    fn guesses_vision() {
+        let table: &[(&str, &str, bool)] = &[
+            ("anthropic", "claude-haiku-4-5", true),
+            ("anthropic", "claude-opus-5-5", true),
+            ("openai", "gpt-4o", true),
+            ("openai", "gpt-4o-mini", true),
+            ("openai", "chatgpt-4o-latest", true),
+            ("openai", "gpt-4.1-nano", true),
+            ("openai", "gpt-5", true),
+            ("openai", "gpt-5.2-mini", true),
+            ("openai", "o1", true),
+            ("openai", "o1-2024-12-17", true),
+            ("openai", "o3", true),
+            ("openai", "o4-mini", true),
+            ("openai", "o1-mini", false),
+            ("openai", "o3-mini", false),
+            ("openai", "gpt-4-turbo-preview", false),
+            ("openai", "gpt-3.5-turbo", false),
+            ("xai", "grok-4", true),
+            ("xai", "grok-4-1-fast-reasoning", true),
+            ("xai", "grok-2-vision-1212", true),
+            ("xai", "grok-3-mini", false),
+            ("groq", "meta-llama/llama-4-scout-17b-16e-instruct", true),
+            ("groq", "meta-llama/llama-4-maverick-17b-128e-instruct", true),
+            ("groq", "llama-3.2-11b-vision-preview", true),
+            ("groq", "openai/gpt-oss-120b", false),
+            ("groq", "llama-3.3-70b-versatile", false),
+            ("deepseek", "deepseek-chat", false),
+            ("deepseek", "deepseek-vision", false),
+            ("lmstudio", "qwen2.5-vl-7b-instruct", true),
+            ("lmstudio", "Qwen3-VL-30B-A3B", true),
+            ("lmstudio", "google/gemma-3-27b", true),
+            ("lmstudio", "mistralai/mistral-small-3.2-24b-instruct-2506", true),
+            ("lmstudio", "internvl3-8b", true),
+            ("lmstudio", "phi-4-multimodal-instruct", true),
+            ("lmstudio", "ibm/granite-vision-3.2-2b", true),
+            ("lmstudio", "qwen2.5-7b-instruct", false),
+            ("ollama", "qwen2.5vl:7b", true),
+            ("ollama", "llava:13b", true),
+            ("ollama", "bakllava", true),
+            ("ollama", "moondream:latest", true),
+            ("ollama", "minicpm-v:8b", true),
+            ("ollama", "llama3.2-vision:11b", true),
+            ("ollama", "llama4:scout", true),
+            ("ollama", "gemma3:12b", true),
+            ("ollama", "gemma4:e4b", true),
+            ("ollama", "mistral-small3.1:24b", true),
+            ("ollama", "llama3.1:8b", false),
+            ("ollama", "evolved-coder:7b", false),
+            ("unsloth", "Pixtral-12B", true),
+            ("custom", "my-VL-model", true),
+            ("custom", "gpt-4o", false),
+        ];
+        for (provider, model, expected) in table {
+            assert_eq!(vision(provider, model), *expected, "{provider}:{model}");
+        }
     }
 
     #[test]

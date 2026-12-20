@@ -1,4 +1,4 @@
-import type { ApiMessage, ToolDef } from './api'
+import type { ApiMessage, Part, ToolDef } from './api'
 
 /*
  * Groq's free tier caps tokens per minute per model (8,000 for gpt-oss-120b).
@@ -37,13 +37,37 @@ export const parseTooLarge = (message: string) => {
   return m ? { limit: Number(m[1]), requested: Number(m[2]) } : null
 }
 
+/** Image sizes, noted when a part is built (parts carry no size on the wire). */
+const imageSizes = new WeakMap<Part, { width: number; height: number }>()
+
+/** Remembers an image part's size, so the budget can count it (contract §5). */
+export const noteImageSize = (part: Part, width?: number, height?: number) => {
+  if (width && height) imageSizes.set(part, { width, height })
+}
+
+/** Most providers resize big images down to about this many tokens. */
+const IMAGE_MAX_TOKENS = 1600
+
+/** An image counts as ceil(w*h/750) tokens, at most 1600; one of unknown size counts the most. */
+const imageTokens = (part: Part) => {
+  const s = imageSizes.get(part)
+  return s ? Math.min(IMAGE_MAX_TOKENS, Math.ceil((s.width * s.height) / 750)) : IMAGE_MAX_TOKENS
+}
+
 /** Rough token count: about 3 characters per token plus overhead per message. Errs high on purpose. */
 const estimate = (m: ApiMessage) => {
-  let chars = m.content.length
+  let chars = 0
+  let images = 0
+  if (typeof m.content === 'string') chars = m.content.length
+  else
+    for (const p of m.content) {
+      if (p.type === 'text') chars += p.text.length + 8
+      else images += imageTokens(p)
+    }
   if (m.role === 'assistant' && m.tool_calls) for (const c of m.tool_calls) chars += c.name.length + c.arguments.length + 24
   if (m.role === 'assistant' && m.native) chars += JSON.stringify(m.native).length
   if (m.role === 'tool') chars += m.name.length + 24
-  return Math.ceil(chars / 3) + 8
+  return Math.ceil(chars / 3) + 8 + images
 }
 
 /** Tool definitions count against the limit too (providers expand them into the prompt). */

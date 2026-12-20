@@ -10,6 +10,7 @@ import { ToolCard } from './ToolCard'
 import { CopyButton, CountUp } from './bits'
 import { skillLook } from '../lib/skillGallery'
 import { findSkill, getSkills } from '../lib/skills'
+import { MessageAttachments } from './Attachments'
 import './skills/skillMenu.css'
 
 const spring = { type: 'spring', stiffness: 380, damping: 30 } as const
@@ -49,10 +50,13 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
         style={{ transformOrigin: 'bottom right' }}
       >
         {msg.skill && <SkillTag name={msg.skill} />}
-        <div className="bubble">{msg.content}</div>
-        <div className="msg__actions msg__actions--user">
-          <CopyButton text={msg.content} />
-        </div>
+        {msg.attachments?.length ? <MessageAttachments msgId={msg.id} items={msg.attachments} /> : null}
+        {msg.content && <div className="bubble">{msg.content}</div>}
+        {msg.content && (
+          <div className="msg__actions msg__actions--user">
+            <CopyButton text={msg.content} />
+          </div>
+        )}
       </motion.div>
     )
   }

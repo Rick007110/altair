@@ -2,9 +2,12 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { useSkills, type Skill } from '../lib/skills'
 import { SkillChip, SkillMenu, matchSkills } from './skills/SkillMenu'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, Paperclip, Square } from 'lucide-react'
 import { dictationSupported, useDictation } from '../lib/dictation'
 import { MicButton, VoiceWave } from './Voice'
+import { ComposerAttachments, DropOverlay, type PendingAttachment } from './Attachments'
+import { MAX_ATTACHMENTS, MAX_TEXT_BYTES, formatBytes, kindOf, prepareImage, readTextFile, removeAttachments, storeAttachment } from '../lib/attachments'
+import { uid, type Attachment } from '../lib/types'
 
 export interface ComposerHandle {
   focus: () => void
@@ -17,7 +20,7 @@ interface Props {
   /** Why dictation can't be used right now (e.g. no Groq key); disables the mic. */
   dictationBlocked?: string
   /** `skill`: the name of a skill picked with "/" for this message. */
-  onSend: (text: string, skill?: string) => void
+  onSend: (text: string, skill?: string, attachments?: Attachment[]) => void
   /** Opens the Skills panel (from the "/" menu when there's nothing to pick). */
   onOpenSkills?: () => void
   onStop: () => void
@@ -26,6 +29,8 @@ interface Props {
   onListening?: (on: boolean) => void
   /** Shown just above the message box (the workspace chip). */
   above?: ReactNode
+  /** The picked model can see images (`vision: true`); otherwise image chips carry a warning. */
+  canSee?: boolean
 }
 
 /** A piece of dictated text that is still animating in, from `start` to the next chunk. */
@@ -59,10 +64,16 @@ function mirror(text: string, chunks: Chunk[]): ReactNode {
 }
 
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
-  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening, above },
+  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening, above, canSee },
   ref,
 ) {
   const [text, setText] = useState('')
+  const att = useAttachments(onError)
+  const [dragging, setDragging] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  /** Send was pressed while files were still saving. */
+  const [waitingUpload, setWaitingUpload] = useState(false)
+  const waitingRef = useRef(false)
   // "/" at the start opens the skill menu; a pick becomes a chip and rides along on send.
   const { skills } = useSkills()
   const [picked, setPicked] = useState<Skill | null>(null)
@@ -144,22 +155,111 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     return () => cancelAnimationFrame(frame)
   }, [dict.state, dict.level])
 
-  const canSend = text.trim().length > 0 && !streaming && !disabled
+  const hasContent = text.trim().length > 0 || att.items.length > 0
+  const canSend = hasContent && !streaming && !disabled && !waitingUpload
 
-  const submit = useCallback(() => {
+  const submit = useCallback(async () => {
     if (dict.state !== 'idle') {
       // Finish transcribing what you just said, then send it all.
       sendWhenDone.current = true
       dict.stop()
       return
     }
-    if (!(textRef.current.trim().length > 0 && !streaming && !disabled)) return
-    onSend(textRef.current.trim(), pickedRef.current?.name)
+    if (waitingRef.current || streaming || disabled) return
+    if (!textRef.current.trim() && !att.itemsRef.current.length) return
+    // Send waits for files that are still being saved.
+    if (att.itemsRef.current.some((a) => a.status === 'saving')) {
+      waitingRef.current = true
+      setWaitingUpload(true)
+      await att.settled()
+      waitingRef.current = false
+      setWaitingUpload(false)
+    }
+    const files = att.take()
+    const body = textRef.current.trim()
+    if (!body && !files.length) return
+    onSend(body, pickedRef.current?.name, files.length ? files : undefined)
     setPicked(null)
     setText('')
     setChunks([])
     setBurst((b) => b + 1)
-  }, [dict, streaming, disabled, onSend])
+  }, [dict, streaming, disabled, onSend, att])
+
+  // Files dragged over the window: a full-window overlay, and a drop anywhere attaches them.
+  const addRef = useRef(att.add)
+  addRef.current = att.add
+  useEffect(() => {
+    let depth = 0
+    let timer = 0
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types.includes('Files'))
+    const hide = () => {
+      depth = 0
+      window.clearTimeout(timer)
+      setDragging(false)
+    }
+    const onEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      depth++
+      setDragging(true)
+    }
+    const onOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      // Without this the webview would open a dropped file instead of handing it to us.
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      setDragging(true)
+      // dragover keeps firing while files are over the window; when it stops, they left.
+      window.clearTimeout(timer)
+      timer = window.setTimeout(hide, 700)
+    }
+    const onLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      depth = Math.max(0, depth - 1)
+      if (!depth) hide()
+    }
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      hide()
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (files.length) {
+        addRef.current(files)
+        area.current?.focus()
+      }
+    }
+    window.addEventListener('dragenter', onEnter)
+    window.addEventListener('dragover', onOver)
+    window.addEventListener('dragleave', onLeave)
+    window.addEventListener('drop', onDrop)
+    window.addEventListener('dragend', hide)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('dragenter', onEnter)
+      window.removeEventListener('dragover', onOver)
+      window.removeEventListener('dragleave', onLeave)
+      window.removeEventListener('drop', onDrop)
+      window.removeEventListener('dragend', hide)
+    }
+  }, [])
+
+  // Ctrl+V with a picture or files: in the message box, or anywhere that isn't another text field.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const editable = t && (t.isContentEditable || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)
+      if (editable && t !== area.current) return
+      const files = [...(e.clipboardData?.files ?? [])]
+      if (!files.length) return
+      // Apps that copy text often add a picture of it too (Word, Excel): the text wins.
+      if (e.clipboardData?.getData('text/plain').trim()) return
+      e.preventDefault()
+      addRef.current(files, true)
+      if (t !== area.current) area.current?.focus()
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
 
   // Dictation finished: send if asked to, otherwise hand the cursor back.
   const prevState = useRef(dict.state)
@@ -288,6 +388,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           {chunks.length > 0 && <motion.span key={chunks[chunks.length - 1].id} className="composer__sweep" exit={{ opacity: 0 }} />}
         </AnimatePresence>
 
+        <ComposerAttachments items={att.items} onRemove={att.remove} visionWarning={!canSee} />
         {picked && (
           <div className="skill-chip-row">
             <SkillChip skill={picked} onRemove={() => setPicked(null)} />
@@ -367,6 +468,46 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           </AnimatePresence>
 
           <div className="composer__actions">
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])]
+                e.target.value = ''
+                if (files.length) att.add(files)
+                area.current?.focus()
+              }}
+            />
+            <motion.button
+              type="button"
+              className="clip"
+              onClick={() => fileInput.current?.click()}
+              disabled={att.items.length >= MAX_ATTACHMENTS}
+              aria-label="Attach images or text files"
+              title={att.items.length >= MAX_ATTACHMENTS ? `At most ${MAX_ATTACHMENTS} files per message` : 'Attach images or text files (or paste, or drop them anywhere)'}
+              whileHover={{ rotate: -18 }}
+              whileTap={{ scale: 0.88 }}
+              transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+            >
+              <Paperclip size={17} />
+              <AnimatePresence>
+                {att.items.length > 0 && (
+                  <motion.span
+                    key="count"
+                    className="clip__count"
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    exit={{ scale: 0 }}
+                    transition={{ type: 'spring', stiffness: 600, damping: 20 }}
+                  >
+                    {att.items.length}
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </motion.button>
             {CAN_DICTATE && <MicButton state={dict.state} onClick={toggleDictation} disabled={disabled || Boolean(dictationBlocked)} blockedReason={dictationBlocked} />}
             <div className="send-slot">
               {/* little particle burst on send */}
@@ -388,7 +529,22 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
                 )}
               </AnimatePresence>
               <AnimatePresence mode="popLayout" initial={false}>
-                {streaming ? (
+                {waitingUpload ? (
+                  <motion.button
+                    key="waiting"
+                    type="button"
+                    className="send send--waiting"
+                    disabled
+                    aria-label="Saving attachments, sends when done"
+                    title="Saving attachments… sends when done"
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    exit={{ scale: 0 }}
+                    transition={{ type: 'spring', stiffness: 500, damping: 26 }}
+                  >
+                    <span className="att-spinner" />
+                  </motion.button>
+                ) : streaming ? (
                   <motion.button
                     key="stop"
                     type="button"
@@ -428,6 +584,146 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         </div>
       </motion.form>
       <p className="disclaimer">AI can make mistakes. Double-check anything important.</p>
+      <DropOverlay show={dragging} full={att.items.length >= MAX_ATTACHMENTS} />
     </div>
   )
 })
+
+/** "image.png" from the clipboard gets a friendlier name. */
+const pastedName = (file: File, n: number) => {
+  if (!/^image\.(png|jpe?g|gif|webp)$/i.test(file.name)) return file.name
+  const t = new Date()
+  const pad = (x: number) => String(x).padStart(2, '0')
+  return `Pasted image ${pad(t.getHours())}.${pad(t.getMinutes())}.${pad(t.getSeconds())}${n ? ` (${n + 1})` : ''}.${file.name.split('.').pop()}`
+}
+
+/**
+ * The composer's attachments: each file is checked, shrunk (images) or read (text), then
+ * saved in Rust right away; the chip shows a spinner until then.
+ */
+function useAttachments(onError: (message: string) => void) {
+  const [items, setItems] = useState<PendingAttachment[]>([])
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  /** The save of each chip still in progress, by key. */
+  const jobs = useRef(new Map<string, Promise<void>>())
+  /** Keys removed before their save finished: the saved file is deleted when it lands. */
+  const dropped = useRef(new Set<string>())
+
+  const patch = (key: string, p: Partial<PendingAttachment>) =>
+    setItems((list) => {
+      const next = list.map((a) => (a.key === key ? { ...a, ...p } : a))
+      itemsRef.current = next
+      return next
+    })
+
+  const forget = (key: string) =>
+    setItems((list) => {
+      const gone = list.find((a) => a.key === key)
+      if (gone?.preview) URL.revokeObjectURL(gone.preview)
+      const next = list.filter((a) => a.key !== key)
+      itemsRef.current = next
+      return next
+    })
+
+  const add = useCallback(
+    (files: File[], pasted = false) => {
+      const room = MAX_ATTACHMENTS - itemsRef.current.length
+      if (room <= 0) return onError(`A message can carry at most ${MAX_ATTACHMENTS} files.`)
+      const refused: string[] = []
+      const accepted: { file: File; kind: 'image' | 'text'; name: string }[] = []
+      files.forEach((file, i) => {
+        const kind = kindOf(file)
+        if (!kind) return refused.push(file.name || 'That file')
+        // Too big to send: refused straight away, without a chip.
+        if (kind === 'text' && file.size > MAX_TEXT_BYTES)
+          return onError(`${file.name} is ${formatBytes(file.size)}; text files can be at most ${formatBytes(MAX_TEXT_BYTES)}.`)
+        accepted.push({ file, kind, name: pasted ? pastedName(file, i) : file.name })
+      })
+      if (refused.length) {
+        const names = refused.length > 3 ? `${refused.slice(0, 3).join(', ')} and ${refused.length - 3} more` : refused.join(', ')
+        onError(`${names}: only images and text files can be attached for now.`)
+      }
+      if (accepted.length > room) onError(`A message can carry at most ${MAX_ATTACHMENTS} files; ${accepted.length - room} left out.`)
+
+      const fresh: PendingAttachment[] = accepted.slice(0, room).map(({ file, kind, name }) => ({
+        key: uid(),
+        kind,
+        name,
+        mime: file.type || (kind === 'text' ? 'text/plain' : ''),
+        size: file.size,
+        preview: kind === 'image' ? URL.createObjectURL(file) : undefined,
+        status: 'saving',
+      }))
+      if (!fresh.length) return
+      const next = [...itemsRef.current, ...fresh]
+      itemsRef.current = next
+      setItems(next)
+
+      fresh.forEach((item, i) => {
+        const { file } = accepted[i]
+        const job = (async () => {
+          try {
+            let saved: Partial<PendingAttachment>
+            if (item.kind === 'image') {
+              const img = await prepareImage(file)
+              const bytes = new Uint8Array(await img.blob.arrayBuffer())
+              const r = await storeAttachment(bytes, img.mime, item.name)
+              saved = { id: r.id, mime: r.mime || img.mime, size: r.size || bytes.length, width: img.width, height: img.height }
+            } else {
+              const content = await readTextFile(file)
+              const bytes = new TextEncoder().encode(content)
+              const r = await storeAttachment(bytes, 'text/plain', item.name)
+              saved = { id: r.id, mime: 'text/plain', size: r.size || bytes.length }
+            }
+            if (dropped.current.has(item.key)) {
+              dropped.current.delete(item.key)
+              removeAttachments([saved.id!])
+              return
+            }
+            patch(item.key, { ...saved, status: 'ready' })
+          } catch (e) {
+            dropped.current.delete(item.key)
+            onError(`Couldn't attach ${item.name}: ${(e as Error).message}`)
+            forget(item.key)
+          } finally {
+            jobs.current.delete(item.key)
+          }
+        })()
+        jobs.current.set(item.key, job)
+      })
+    },
+    [onError],
+  )
+
+  const remove = useCallback((key: string) => {
+    const item = itemsRef.current.find((a) => a.key === key)
+    if (!item) return
+    if (item.status === 'saving') dropped.current.add(key)
+    else if (item.id) removeAttachments([item.id])
+    forget(key)
+  }, [])
+
+  /** Resolves once every save in progress has finished (or failed). */
+  const settled = useCallback(async () => {
+    while (jobs.current.size) await Promise.all([...jobs.current.values()])
+  }, [])
+
+  /** The saved attachments, for sending; the composer is cleared. */
+  const take = useCallback((): Attachment[] => {
+    const ready = itemsRef.current.filter((a) => a.status === 'ready' && a.id)
+    for (const a of itemsRef.current) if (a.preview) URL.revokeObjectURL(a.preview)
+    itemsRef.current = []
+    setItems([])
+    return ready.map((a) => ({
+      id: a.id!,
+      kind: a.kind,
+      name: a.name,
+      mime: a.mime,
+      size: a.size,
+      ...(a.width && a.height ? { width: a.width, height: a.height } : {}),
+    }))
+  }, [])
+
+  return { items, itemsRef, add, remove, settled, take }
+}

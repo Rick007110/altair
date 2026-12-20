@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, ChevronDown, Cpu, Search, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, Cpu, Eye, Search, TriangleAlert } from 'lucide-react'
 import type { ModelInfo, ProviderProblem, ProviderState } from '../lib/types'
 import { prettyModel } from '../lib/storage'
 import { providerMeta, providerOf, providerOrder, isLocalKeyMissing } from '../lib/providers'
@@ -215,7 +215,14 @@ export function ModelPicker({ models, providers, problems, value, onChange }: Pr
                       transition={{ delay: Math.min(gi * 0.06 + k * 0.018, 0.4) }}
                     >
                       {i === cursor && <motion.span layoutId="picker-cursor" className="picker__hl" transition={{ type: 'spring', stiffness: 600, damping: 40 }} />}
-                      <span className="picker__item-name">{prettyModel(m.id)}</span>
+                      <span className="picker__item-title">
+                        <span className="picker__item-name">{prettyModel(m.id)}</span>
+                        {m.vision && (
+                          <span className="picker__eye" title="Can see images" aria-label="Can see images">
+                            <Eye size={12.5} strokeWidth={2.3} />
+                          </span>
+                        )}
+                      </span>
                       <span className="picker__item-meta">
                         {m.owner}
                         {m.context ? ` · ${ctx(m.context)}` : ''}

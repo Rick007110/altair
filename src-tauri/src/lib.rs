@@ -4,6 +4,7 @@
 //! and every provider call is made from Rust. Replies stream to the UI as
 //! provider-neutral events (see `providers.rs`) over a Tauri channel.
 
+mod attachments;
 mod claude;
 mod commands;
 mod providers;
@@ -213,6 +214,8 @@ struct Model {
     provider: &'static str,
     owner: String,
     context: Option<u64>,
+    /// A best guess at whether the model can see images (see `providers::vision`).
+    vision: bool,
 }
 
 async fn fetch_models(http: &reqwest::Client, t: &Target) -> ApiResult<Vec<Model>> {
@@ -248,11 +251,37 @@ async fn fetch_models(http: &reqwest::Client, t: &Target) -> ApiResult<Vec<Model
                 provider: p.id,
                 owner: m["owned_by"].as_str().unwrap_or_default().to_string(),
                 context: m["context_window"].as_u64().or(m["context_length"].as_u64()),
+                vision: providers::vision(p.id, raw),
             })
         })
         .collect();
+    if p.id == "lmstudio" {
+        let vlm = lmstudio_vlms(http, t).await;
+        for m in &mut models {
+            m.vision |= m.id.split_once(':').is_some_and(|(_, raw)| vlm.iter().any(|v| v == raw));
+        }
+    }
     models.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(models)
+}
+
+/// The models LM Studio's own API lists as `type: "vlm"`. Empty when that API isn't there
+/// (an older LM Studio, or another server on its address): it never fails the model list.
+async fn lmstudio_vlms(http: &reqwest::Client, t: &Target) -> Vec<String> {
+    let Some(base) = t.url.strip_suffix("/v1") else { return Vec::new() };
+    let request = with_auth(http.get(format!("{base}/api/v0/models")), &t.key).timeout(Duration::from_secs(2)).send();
+    let Ok(resp) = request.await else { return Vec::new() };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(data) = resp.json::<Value>().await else { return Vec::new() };
+    data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["type"] == "vlm")
+        .filter_map(|m| m["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -390,6 +419,10 @@ async fn chat_stream(
                         break resp;
                     }
                     let message = upstream_message(status, &resp.text().await.unwrap_or_default());
+                    // A model that can't see: say so, with no retry that would quietly drop the images.
+                    if providers::rejects_images(status, &message) && providers::has_images(&body) {
+                        return Err(api_err(400, providers::NO_VISION));
+                    }
                     attempt = providers::retry(attempt, &body, status, &message).ok_or_else(|| api_err(status, message))?;
                 };
 
@@ -626,6 +659,10 @@ pub fn run() {
             fetch_url,
             transcribe,
             app_ready,
+            attachments::save_attachment,
+            attachments::read_attachment,
+            attachments::delete_attachments,
+            attachments::attachments_usage,
             workspace::pick_workspace,
             workspace::workspace_info,
             workspace::list_files,

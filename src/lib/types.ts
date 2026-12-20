@@ -30,7 +30,20 @@ export interface Msg {
   skill?: string
   /** Tool rounds before the final answer, in order. The final answer stays in `content`. */
   rounds?: Round[]
+  /** User messages: files sent with it. Only these details are saved; the bytes live in Rust. */
+  attachments?: Attachment[]
   createdAt: number
+}
+
+/** A file sent with a message (docs/CONTRACT-attachments.md §5). `id` names the file Rust keeps. */
+export interface Attachment {
+  id: string
+  kind: 'image' | 'text'
+  name: string
+  mime: string
+  size: number
+  width?: number
+  height?: number
 }
 
 /** `waiting`: an approval card, until the user allows or declines it. */
@@ -87,6 +100,8 @@ export interface ModelInfo {
   provider: string
   owner: string
   context?: number
+  /** True when the model can see images; false or absent means unknown or no. */
+  vision?: boolean
 }
 
 /** What the backend says about one provider (keys never leave the backend). */
