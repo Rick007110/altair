@@ -1,13 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from 'motion/react'
-import { Ban, Check, ChevronDown, FileDiff, FilePlus2, Hand, ShieldQuestion, Wrench, X } from 'lucide-react'
+import { Ban, Blocks, Check, ChevronDown, FileDiff, FilePlus2, Hand, ShieldQuestion, Wrench, X } from 'lucide-react'
 import type { Attachment, ToolRun } from '../lib/types'
 import { useAttachmentUrl } from '../lib/attachments'
 import { plain, toolByName } from '../lib/tools'
 import { decide, useApproval, type Approval } from '../lib/approvals'
+import { mcpCardFallback, setMcpAlways } from '../lib/mcp'
 import type { FilePreview } from '../lib/api'
 import { lineDiff } from '../lib/diff'
 import './workspace.css'
+import './mcp.css'
 
 const spring = { type: 'spring', stiffness: 420, damping: 30 } as const
 const pop = { type: 'spring', stiffness: 600, damping: 16 } as const
@@ -34,8 +36,11 @@ interface Props {
 /** One tool call: what was asked, whether it worked, and (on click) what came back. */
 export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props) {
   const tool = toolByName(run.name)
-  const Icon = tool?.icon ?? Wrench
-  const label = tool?.label ?? run.name
+  // An MCP tool whose server is gone (a saved chat): its name still says what and where.
+  const mcp = tool ? null : mcpCardFallback(run.name)
+  const Icon = tool?.icon ?? (mcp ? Blocks : Wrench)
+  const label = tool?.label ?? mcp?.label ?? run.name
+  const badge = tool?.badge ?? mcp?.badge
   const summary = tool ? tool.summary(run.args) : run.args.slice(0, 80)
   const [open, setOpen] = useState(false)
   const reduce = useReducedMotion()
@@ -91,6 +96,11 @@ export const ToolCard = memo(function ToolCard({ run, animateIn, index }: Props)
           <Icon size={14} strokeWidth={2.2} />
         </span>
         <span className={`tool-card__label ${running ? 'shimmer-text' : ''}`}>{label}</span>
+        {badge && (
+          <span className="tool-card__badge" title={`From the MCP server ${badge}`}>
+            {badge}
+          </span>
+        )}
         <span className="tool-card__args" title={summary}>
           {summary}
           {writing && <i className="tool-card__caret" aria-hidden />}
@@ -228,9 +238,11 @@ function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
     ? info.preview.exists
       ? `Change ${info.preview.path}?`
       : `Create ${info.preview.path}?`
-    : info.background
-      ? 'Run this command and keep it running?'
-      : 'Run this command?'
+    : info.kind === 'mcp'
+      ? `Let ${info.server} run ${info.toolTitle}?`
+      : info.background
+        ? 'Run this command and keep it running?'
+        : 'Run this command?'
 
   return (
     <motion.div className="tool-card__body approval" {...fold} onKeyDown={onKeyDown}>
@@ -241,6 +253,17 @@ function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
         </div>
         {info.kind === 'file' ? (
           <DiffView preview={info.preview} />
+        ) : info.kind === 'mcp' ? (
+          <div className="approval__cmd">
+            <div className="approval__where">
+              <span className="approval__prompt">MCP</span>
+              <span className="approval__cwd" title="The server and the tool">
+                {info.server} · {info.toolTitle}
+              </span>
+            </div>
+            <pre className="approval__code">{info.args === '{}' ? '(no arguments)' : info.args}</pre>
+            <p className="approval__note">An MCP server can do anything its program allows.{info.readOnly ? ' This tool says it only reads.' : ''}</p>
+          </div>
         ) : (
           <div className="approval__cmd">
             <div className="approval__where">
@@ -265,16 +288,31 @@ function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
           >
             Allow once <kbd>Enter</kbd>
           </motion.button>
-          {isFile && (
+          {(isFile || info.kind === 'mcp') && (
             <motion.button
               type="button"
               className="approval__btn"
               onClick={() => decide(runId, 'chat')}
-              title="Writes and edits in this chat run without asking again"
+              title={isFile ? 'Writes and edits in this chat run without asking again' : 'This tool runs without asking again in this chat'}
               whileHover={{ y: -1 }}
               whileTap={{ scale: 0.96 }}
             >
               Allow for this chat
+            </motion.button>
+          )}
+          {info.kind === 'mcp' && (
+            <motion.button
+              type="button"
+              className="approval__btn"
+              onClick={() => {
+                void setMcpAlways(info.serverId, true).catch(() => {})
+                decide(runId, 'once')
+              }}
+              title={`Every tool of ${info.server} runs without asking, in every chat. Change it in Settings → MCP servers.`}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+            >
+              Always allow {info.server}
             </motion.button>
           )}
           <motion.button type="button" className="approval__btn approval__btn--deny" onClick={() => decide(runId, 'deny')} whileTap={{ scale: 0.96 }}>
@@ -289,7 +327,7 @@ function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
 /** Most lines the diff draws; the rest is summed up. */
 const MAX_DIFF_LINES = 600
 
-function DiffView({ preview }: { preview: FilePreview }) {
+export function DiffView({ preview }: { preview: FilePreview }) {
   const diff = useMemo(() => lineDiff(preview.old, preview.new), [preview.old, preview.new])
   const isNew = preview.old === null
   const Icon = isNew ? FilePlus2 : FileDiff

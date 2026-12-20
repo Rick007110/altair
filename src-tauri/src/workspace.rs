@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::{ApiError, ApiResult, api_err};
+use crate::{ApiError, ApiResult, api_err, checkpoints};
 
 /// Files larger than this can't be read.
 const MAX_READ: u64 = 2 * 1024 * 1024;
@@ -148,7 +148,7 @@ pub(crate) fn open_root(folders: &[PathBuf], root: &str) -> ApiResult<PathBuf> {
 /* -------------------------------------------------------------- paths --- */
 
 /// `CON`, `nul.txt`, `COM1` and the like, which Windows treats as devices.
-fn is_device(name: &str) -> bool {
+pub(crate) fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end_matches([' ', '.']).to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || ((stem.starts_with("COM") || stem.starts_with("LPT"))
@@ -232,7 +232,7 @@ pub(crate) fn resolve(root: &Path, path: &str, write: bool) -> ApiResult<(PathBu
 
 /// How a text file was stored, so an edit writes it back the same way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Enc {
+pub(crate) enum Enc {
     Utf8,
     Utf8Bom,
     Utf16Le,
@@ -249,7 +249,7 @@ fn is_binary(bytes: &[u8]) -> bool {
 }
 
 /// Text from file bytes (BOMs honoured, invalid UTF-8 replaced). `None` for binary.
-fn decode(bytes: &[u8]) -> Option<(String, Enc)> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<(String, Enc)> {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return Some((String::from_utf8_lossy(rest).into_owned(), Enc::Utf8Bom));
     }
@@ -275,7 +275,7 @@ fn encode(text: &str, enc: Enc) -> Vec<u8> {
 }
 
 /// Hex SHA-256.
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -319,8 +319,15 @@ fn load_text(full: &Path, rel: &str) -> ApiResult<(Vec<u8>, String, Enc)> {
     Ok((bytes, text, enc))
 }
 
+/// A text file inside `root`, through the same checks as `read_file` (for Altair's own reads,
+/// like the project instructions). `None` when it's binary.
+pub(crate) fn read_text(root: &Path, path: &str) -> ApiResult<Option<String>> {
+    let (full, rel) = resolve(root, path, false)?;
+    Ok(decode(&load(&full, &rel, MAX_READ)?).map(|(text, _)| text))
+}
+
 /// The file's current bytes, or `None` when it doesn't exist.
-fn current(full: &Path, rel: &str) -> ApiResult<Option<Vec<u8>>> {
+pub(crate) fn current(full: &Path, rel: &str) -> ApiResult<Option<Vec<u8>>> {
     match fs::metadata(full) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_error(e, rel)),
@@ -330,7 +337,7 @@ fn current(full: &Path, rel: &str) -> ApiResult<Option<Vec<u8>>> {
 }
 
 /// Writes to a temp file next to `target`, then renames it over the target.
-fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target.parent().ok_or_else(|| io::Error::other("no parent folder"))?;
     fs::create_dir_all(dir)?;
     let name = target.file_name().unwrap_or_default().to_string_lossy();
@@ -532,6 +539,9 @@ pub struct Applied {
     path: String,
     bytes: usize,
     created: bool,
+    /// With a checkpoint: whether the file's earlier state was saved for undo (CONTRACT-changes §2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<bool>,
 }
 
 fn check_content(content: &str) -> ApiResult<()> {
@@ -602,7 +612,13 @@ fn check_unchanged(now: Option<&[u8]>, expected: Option<&str>, rel: &str) -> Api
     if same { Ok(()) } else { Err(api_err(409, format!("{rel} changed since the preview. Read it again."))) }
 }
 
+#[cfg(test)]
 fn apply_write_in(root: &Path, path: &str, content: &str, expected: Option<&str>) -> ApiResult<Applied> {
+    apply_write_at(root, path, content, expected, None)
+}
+
+/// `cp`: the reply's checkpoint, which keeps the file's earlier state for undo.
+fn apply_write_at(root: &Path, path: &str, content: &str, expected: Option<&str>, cp: Option<&checkpoints::Point>) -> ApiResult<Applied> {
     let (full, rel) = resolve(root, path, true)?;
     check_content(content)?;
     let now = current(&full, &rel)?;
@@ -610,11 +626,28 @@ fn apply_write_in(root: &Path, path: &str, content: &str, expected: Option<&str>
     // An existing file keeps its BOM and encoding.
     let enc = now.as_deref().and_then(decode).map_or(Enc::Utf8, |(_, enc)| enc);
     let bytes = encode(content, enc);
+    let snapshot = cp.map(|p| p.before(root, &rel, now.as_deref())).transpose()?;
     write_atomic(&full, &bytes).map_err(|e| io_error(e, &rel))?;
-    Ok(Applied { path: rel, bytes: bytes.len(), created: now.is_none() })
+    if let Some(p) = cp {
+        p.after(&rel, &bytes);
+    }
+    Ok(Applied { path: rel, bytes: bytes.len(), created: now.is_none(), snapshot })
 }
 
+#[cfg(test)]
 fn apply_edit_in(root: &Path, path: &str, old_text: &str, new_text: &str, all: bool, expected: Option<&str>) -> ApiResult<Applied> {
+    apply_edit_at(root, path, old_text, new_text, all, expected, None)
+}
+
+fn apply_edit_at(
+    root: &Path,
+    path: &str,
+    old_text: &str,
+    new_text: &str,
+    all: bool,
+    expected: Option<&str>,
+    cp: Option<&checkpoints::Point>,
+) -> ApiResult<Applied> {
     let (full, rel) = resolve(root, path, true)?;
     let now = current(&full, &rel)?;
     check_unchanged(now.as_deref(), expected, &rel)?;
@@ -622,14 +655,26 @@ fn apply_edit_in(root: &Path, path: &str, old_text: &str, new_text: &str, all: b
     let new = replace(&old, old_text, new_text, all, &rel)?;
     check_content(&new)?;
     let bytes = encode(&new, enc);
+    let snapshot = cp.map(|p| p.before(root, &rel, now.as_deref())).transpose()?;
     write_atomic(&full, &bytes).map_err(|e| io_error(e, &rel))?;
-    Ok(Applied { path: rel, bytes: bytes.len(), created: false })
+    if let Some(p) = cp {
+        p.after(&rel, &bytes);
+    }
+    Ok(Applied { path: rel, bytes: bytes.len(), created: false, snapshot })
+}
+
+/// The checkpoint a write names, if any (`checkpoint`: 16 hex, made by the UI per reply).
+fn checkpoint_point(app: &AppHandle, checkpoint: Option<String>) -> ApiResult<Option<checkpoints::Point>> {
+    match checkpoint.filter(|c| !c.is_empty()) {
+        Some(id) => Ok(Some(checkpoints::Point::new(checkpoints::dir(app)?, &id)?)),
+        None => Ok(None),
+    }
 }
 
 /* ----------------------------------------------------------- commands --- */
 
 /// File work runs off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(work).await.map_err(|e| api_err(500, e.to_string()))?
 }
 
@@ -724,13 +769,24 @@ pub async fn preview_edit(
 }
 
 #[tauri::command]
-pub async fn apply_write(ws: State<'_, Workspaces>, root: String, path: String, content: String, hash: Option<String>) -> ApiResult<Applied> {
+pub async fn apply_write(
+    app: AppHandle,
+    ws: State<'_, Workspaces>,
+    root: String,
+    path: String,
+    content: String,
+    hash: Option<String>,
+    checkpoint: Option<String>,
+) -> ApiResult<Applied> {
     let folders = ws.folders();
-    blocking(move || apply_write_in(&open_root(&folders, &root)?, &path, &content, hash.as_deref())).await
+    let cp = checkpoint_point(&app, checkpoint)?;
+    blocking(move || apply_write_at(&open_root(&folders, &root)?, &path, &content, hash.as_deref(), cp.as_ref())).await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_edit(
+    app: AppHandle,
     ws: State<'_, Workspaces>,
     root: String,
     path: String,
@@ -738,10 +794,12 @@ pub async fn apply_edit(
     new_text: String,
     replace_all: Option<bool>,
     hash: Option<String>,
+    checkpoint: Option<String>,
 ) -> ApiResult<Applied> {
     let folders = ws.folders();
+    let cp = checkpoint_point(&app, checkpoint)?;
     blocking(move || {
-        apply_edit_in(&open_root(&folders, &root)?, &path, &old_text, &new_text, replace_all.unwrap_or(false), hash.as_deref())
+        apply_edit_at(&open_root(&folders, &root)?, &path, &old_text, &new_text, replace_all.unwrap_or(false), hash.as_deref(), cp.as_ref())
     })
     .await
 }

@@ -4,11 +4,11 @@ import { uid } from '../../lib/types'
 import { RULER, type PageLayout } from './DeviceFrame'
 
 /*
- * Guide lines. The page itself is a native webview above all HTML, so a guide can't be drawn
- * over it while it shows. Instead a guide is a marker on the ruler plus a thin line through
- * the stage: the part over the page is hidden by the page, the parts in the margins, the
- * rulers and the device frame stay visible. While a guide is dragged the page is swapped for
- * a still screenshot, so the whole line shows then.
+ * Guide lines. The page itself is a native webview above all HTML, so the HTML here can't draw
+ * over it: a guide is a marker on the ruler plus a thin line through the stage's margins (the
+ * part over the page is hidden by the page). The line across the page itself is drawn inside
+ * the page, over it, by the preview's isolated-world overlay (`preview_guides`, sent by
+ * `PreviewPanel` on every change and on every frame of a drag).
  *
  * `axis: 'y'` is a horizontal line at page y (pulled from the top ruler); `axis: 'x'` a
  * vertical line at page x (pulled from the left ruler). Dragging one back onto the ruler it
@@ -22,7 +22,7 @@ export interface Guide {
   pos: number
 }
 
-interface Drag {
+export interface Drag {
   id: string
   axis: 'x' | 'y'
   pos: number
@@ -37,9 +37,8 @@ export function useGuideDrag(opts: {
   page: PageLayout
   guides: Guide[]
   setGuides: (next: Guide[]) => void
-  /** Swaps the page for a screenshot while dragging (and back). */
-  onDragStart: () => void
-  onDragEnd: () => void
+  onDragStart?: () => void
+  onDragEnd?: () => void
 }) {
   const { stage, page, guides, setGuides, onDragStart, onDragEnd } = opts
   const [drag, setDrag] = useState<Drag | null>(null)
@@ -68,7 +67,7 @@ export function useGuideDrag(opts: {
     target.setPointerCapture(e.pointerId)
     dragRef.current = d
     setDrag(d)
-    onDragStart()
+    onDragStart?.()
 
     const move = (ev: PointerEvent) => {
       const cur = dragRef.current
@@ -84,7 +83,7 @@ export function useGuideDrag(opts: {
       const cur = dragRef.current
       dragRef.current = null
       setDrag(null)
-      onDragEnd()
+      onDragEnd?.()
       if (!cur) return
       const rest = guidesRef.current.filter((g) => g.id !== cur.id)
       setGuides(cur.removing ? rest : [...rest, { id: cur.id, axis: cur.axis, pos: cur.pos }])
@@ -109,13 +108,22 @@ interface Props {
   onGuideDown: (g: Guide, e: ReactPointerEvent<HTMLElement>) => void
 }
 
+export type ShownGuide = Guide & { live?: boolean; removing?: boolean }
+
+/**
+ * The guides as they show now: the one being dragged comes from the drag state, in its own
+ * place in the list (moving its element in the DOM would drop the pointer capture).
+ */
+export function shownGuides(guides: Guide[], drag: Drag | null): ShownGuide[] {
+  const live = drag ? { id: drag.id, axis: drag.axis, pos: drag.pos, live: true, removing: drag.removing } : null
+  const shown: ShownGuide[] = guides.map((g) => (live && g.id === live.id ? live : g))
+  if (live && drag?.isNew) shown.push(live)
+  return shown
+}
+
 /** The lines, their ruler markers, and a label while one is dragged. */
 export function Guides({ page, stageW, stageH, guides, drag, onGuideDown }: Props) {
-  // The guide being dragged is drawn from the drag state, in its own place in the list (moving
-  // its element in the DOM would drop the pointer capture).
-  const live = drag ? { id: drag.id, axis: drag.axis, pos: drag.pos, live: true, removing: drag.removing } : null
-  const shown: (Guide & { live?: boolean; removing?: boolean })[] = guides.map((g) => (live && g.id === live.id ? live : g))
-  if (live && drag?.isNew) shown.push(live)
+  const shown = shownGuides(guides, drag)
 
   return (
     <div className="pv-guides" style={{ width: stageW, height: stageH }}>

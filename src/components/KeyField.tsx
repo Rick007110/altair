@@ -14,10 +14,12 @@ interface Props {
   compact?: boolean
   onSaved: () => void
   onCancel?: () => void
+  /** Stores the key another way than as a provider key (the Brave Search key). */
+  save?: (key: string) => Promise<void>
 }
 
 /** Password field + Connect button. The backend checks the key with the provider before storing it. */
-export function KeyField({ provider, name, placeholder = 'API key', initialError = '', autoFocus, compact, onSaved, onCancel }: Props) {
+export function KeyField({ provider, name, placeholder = 'API key', initialError = '', autoFocus, compact, onSaved, onCancel, save }: Props) {
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(initialError)
@@ -28,7 +30,7 @@ export function KeyField({ provider, name, placeholder = 'API key', initialError
     setBusy(true)
     setError('')
     try {
-      await setKey(value.trim(), provider)
+      await (save ? save(value.trim()) : setKey(value.trim(), provider))
       setValue('')
       setBusy(false)
       onSaved()

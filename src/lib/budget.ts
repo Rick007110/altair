@@ -73,6 +73,13 @@ const estimate = (m: ApiMessage) => {
 /** Tool definitions count against the limit too (providers expand them into the prompt). */
 export const estimateTools = (tools?: ToolDef[]) => (tools?.length ? Math.ceil(JSON.stringify(tools).length / 3) + 40 : 0)
 
+/** Rough tokens of a whole request: its messages plus the tool definitions (the context meter). */
+export const estimateMessages = (messages: ApiMessage[], tools?: ToolDef[]) => messages.reduce((n, m) => n + estimate(m), 0) + estimateTools(tools)
+
+/** An image's tokens by its size (unknown size counts the most), as the budget counts them. */
+export const imageTokensFor = (width?: number, height?: number) =>
+  width && height ? Math.min(IMAGE_MAX_TOKENS, Math.ceil((width * height) / 750)) : IMAGE_MAX_TOKENS
+
 /**
  * Keeps the system messages and as many of the latest messages as fit in `limit`,
  * leaving room for the answer. The newest message is always kept, and so are the

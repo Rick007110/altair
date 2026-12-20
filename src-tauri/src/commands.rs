@@ -539,6 +539,24 @@ fn unknown(id: &str) -> crate::ApiError {
     api_err(404, format!("No command with id {id}."))
 }
 
+/* ------------------------------------------------- shared with mcp/ --- */
+
+impl Processes {
+    /// Puts a process started elsewhere (a local MCP server) into the app's job, so it and
+    /// everything it starts die with the app, even on a crash.
+    pub fn adopt(&self, child: &Child) -> bool {
+        match (&self.job, child.raw_handle()) {
+            (Some(job), Some(handle)) => job.assign(handle),
+            _ => false,
+        }
+    }
+}
+
+/// Kills a process and everything it started, and waits until taskkill is done.
+pub async fn kill_pid_tree(pid: u32) {
+    let _ = Command::from(taskkill(pid)).status().await;
+}
+
 /* ----------------------------------------------------------- commands --- */
 
 #[tauri::command]

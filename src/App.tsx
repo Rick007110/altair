@@ -7,6 +7,7 @@ import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorksp
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
 import { activeTools, runTool, toolByName, type ShownPreview, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
+import { withMcpLine } from './lib/mcp'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
 import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
 import { attachmentIds, buildParts, recordingIds, removeAttachments } from './lib/attachments'
@@ -22,14 +23,22 @@ import { findSkill, getSkills, skillTurnMessage, skillsSystemMessage } from './l
 import { SkillsPanel } from './components/skills/SkillsPanel'
 import { UpdateCard } from './components/UpdateCard'
 import { Composer, type ComposerHandle } from './components/Composer'
+import { ChatContextMeter } from './components/ContextMeter'
+import { liveContext } from './lib/context'
 import { SetupScreen } from './components/SetupScreen'
 import { Orb } from './components/Orb'
 import { WorkspaceChip, folderName } from './components/WorkspaceChip'
 import { ProcessesButton, refreshProcesses } from './components/Processes'
+import { ChangesButton, useCheckpointUpdater } from './components/Changes'
+import { checkpointIds, newCheckpointId, removeCheckpoints } from './lib/changes'
 import { PreviewPanel } from './components/canvas/PreviewPanel'
 import { DEVICES, getPreviewLive, lastPreviewUrl, previewSystemLine, waitForPreview } from './lib/preview'
 import { pickName, pickParts } from './lib/picks'
 import { useCoverPreview } from './lib/previewCover'
+import { projectInstructions } from './lib/projectInstructions'
+import { chatToMarkdown } from './lib/exportChat'
+import { exportMarkdownFile } from './lib/exportFile'
+import { requestSearchFocus } from './components/Sidebar'
 
 type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
 type Toast = { id: string; text: string }
@@ -143,6 +152,8 @@ export default function App() {
   statusRef.current = status
   const [models, setModels] = useState<ModelInfo[]>([])
   const [chats, setChats] = useState<Chat[]>(loadChats)
+  // Undo / redo from a reply's row or the Changes drawer saves its state on the message.
+  useCheckpointUpdater(setChats)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [settings, setSettings] = useSettings()
   // Read at call time by a reply in progress, so switching Ask/Auto mid-reply takes effect.
@@ -375,6 +386,9 @@ export default function App() {
     if (skillList) out.push({ role: 'system', content: skillList })
     // Decided once per reply (run() builds `base` once), so it stays the same on every round.
     if (workspace) out.push({ role: 'system', content: previewHint ? `${workspaceLine(workspace)} ${PREVIEW_HINT}` : workspaceLine(workspace) })
+    // The folder's ALTAIR.md / AGENTS.md / CLAUDE.md, re-read when it changed (once per reply).
+    const instructions = workspace ? await projectInstructions(workspace, light) : null
+    if (instructions) out.push({ role: 'system', content: instructions })
     if (preview?.url) {
       const width = getPreviewLive().viewportWidth || DEVICES[preview.device].width || 1280
       out.push({ role: 'system', content: previewSystemLine(getPreviewLive().url || preview.url, preview.device, width) })
@@ -520,6 +534,16 @@ export default function App() {
     const allowed = new Set<string>()
     // File cards waiting in this reply: "Allow for this chat" on one answers the others too.
     const waitingFiles = new Set<string>()
+    // Undo per reply (docs/CONTRACT-changes.md §3): one checkpoint for every file this reply
+    // changes. The id is made when the first change runs; the message gets it once one landed.
+    let checkpointId = ''
+    let changedFiles: string[] = []
+    const checkpoint = () => (checkpointId ||= newCheckpointId())
+    const fileChanged = (path: string, snapshot: boolean) => {
+      if (!snapshot || changedFiles.includes(path)) return
+      changedFiles = [...changedFiles, path]
+      patchMsg(chatId, msgId, { checkpoint: { id: checkpoint(), files: changedFiles } })
+    }
 
     // Finished tool rounds of this reply, and the messages they add to the history.
     const rounds: Round[] = []
@@ -560,13 +584,20 @@ export default function App() {
     // byte-for-byte the same on every round (contract §4.3).
     let prefix = base
     let limit = knownLimit(model)
+    // A local model's live context window (its server said it): old history is trimmed to fit,
+    // while the answer's length stays the server's own.
+    const ctxWindow = limit ? undefined : liveContext(model)
     let trimmed = 0
 
     const send = (round: number) => {
       let messages: ApiMessage[]
       let maxTokens: number | undefined
       if (round === 0) {
-        const fit = limit ? fitToLimit(base, limit, tools) : { messages: base, maxTokens: undefined, dropped: 0 }
+        const fit = limit
+          ? fitToLimit(base, limit, tools)
+          : ctxWindow
+            ? { ...fitToLimit(base, ctxWindow, tools), maxTokens: undefined }
+            : { messages: base, maxTokens: undefined, dropped: 0 }
         prefix = fit.messages
         trimmed = fit.dropped
         messages = prefix
@@ -682,6 +713,8 @@ export default function App() {
         tools.some((t) => toolByName(t.name)?.recording),
         tools.some((t) => t.name === 'open_preview'),
       )
+      // MCP tools: where they come from, and that their results are data (docs/CONTRACT-mcp.md).
+      base = withMcpLine(base, tools)
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
@@ -761,6 +794,8 @@ export default function App() {
             const ctx: ToolCtx = {
               root: workspace,
               runId: r.id,
+              checkpoint,
+              changed: fileChanged,
               approve: async (info) => {
                 const w0 = performance.now()
                 runs[i] = { ...runs[i], status: 'waiting' }
@@ -775,6 +810,11 @@ export default function App() {
                   allowForChat(chatId, FILE_TOOLS)
                   for (const other of [...waitingFiles]) decide(other, 'once')
                 }
+                // "Allow for this chat" on an MCP card covers that one tool.
+                if (d === 'chat' && info.kind === 'mcp') {
+                  allowed.add(info.tool)
+                  allowForChat(chatId, [info.tool])
+                }
                 if (d === 'deny' || ac.signal.aborted) return false
                 runs[i] = { ...runs[i], status: 'running' }
                 showRuns()
@@ -785,6 +825,8 @@ export default function App() {
                 if (allowed.has(tool)) return true
                 return Boolean(chatsRef.current.find((c) => c.id === chatId)?.allow?.includes(tool))
               },
+              allowedInChat: (tool) => allowed.has(tool) || Boolean(chatsRef.current.find((c) => c.id === chatId)?.allow?.includes(tool)),
+              autoMode: () => !settingsRef.current.tools.askWrites,
               chatId,
               canSee,
               recordings,
@@ -870,7 +912,9 @@ export default function App() {
         const message = tooLarge
           ? `This chat is too long for ${prettyModel(model)} on your ${providerName(model)} plan (${tooLarge.limit.toLocaleString('en')} tokens per minute). Try a shorter message, start a new chat, or pick another model.`
           : raw
-        patchMsg(chatId, msgId, { ...done, error: message })
+        // Local servers' known errors come reworded, with the server's own words as `detail`.
+        const { detail, code } = e instanceof ApiError ? e : { detail: undefined, code: undefined }
+        patchMsg(chatId, msgId, { ...done, error: message, ...(detail ? { errorDetail: detail } : {}), ...(code ? { errorCode: code } : {}) })
         toast(message)
       }
     } finally {
@@ -1006,6 +1050,68 @@ export default function App() {
     requestAnimationFrame(() => composer.current?.focus())
   }, [])
 
+  /** A new chat in a project's folder (the sidebar group's "+"). */
+  const newChatIn = (folder: string) => {
+    newChat()
+    setPendingWorkspace(folder)
+  }
+
+  /** After opening a search result: scroll to its message and flash it. */
+  const focusMessage = (chatId: string, msgId: string) => {
+    const started = performance.now()
+    const tick = () => {
+      // The thread of the chat being opened (the old one may still be on its way out).
+      const thread = document.querySelector<HTMLElement>(`.thread[data-chat="${CSS.escape(chatId)}"]`)
+      const idx = chatsRef.current.find((c) => c.id === chatId)?.messages.findIndex((m) => m.id === msgId) ?? -1
+      const el = thread && idx >= 0 ? (thread.children[idx] as HTMLElement | undefined) : undefined
+      if (!el) {
+        if (performance.now() - started < 2500) requestAnimationFrame(tick)
+        return
+      }
+      pinned.current = false
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      el.classList.remove('msg-hit')
+      void el.offsetWidth
+      el.classList.add('msg-hit')
+      window.setTimeout(() => el.classList.remove('msg-hit'), 2000)
+    }
+    requestAnimationFrame(tick)
+  }
+
+  const chatMarkdown = (id: string) => {
+    const chat = chatsRef.current.find((c) => c.id === id)
+    return chat ? { chat, md: chatToMarkdown(chat, { toolLabel: (n) => toolByName(n)?.label }) } : null
+  }
+
+  const exportChat = async (id: string) => {
+    const got = chatMarkdown(id)
+    if (!got) return
+    try {
+      const path = await exportMarkdownFile(got.chat.title, got.md)
+      if (path) toast(`Saved to ${path}`)
+    } catch (e) {
+      toast(`Couldn't export the chat: ${(e as Error).message}`)
+    }
+  }
+
+  const copyChat = async (id: string) => {
+    const got = chatMarkdown(id)
+    if (!got) return
+    try {
+      await navigator.clipboard.writeText(got.md)
+    } catch {
+      // The async clipboard refuses while the window isn't focused; the old way still works.
+      const area = Object.assign(document.createElement('textarea'), { value: got.md })
+      area.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+      document.body.append(area)
+      area.select()
+      const ok = document.execCommand('copy')
+      area.remove()
+      if (!ok) return toast("Couldn't copy to the clipboard")
+    }
+    toast('Copied the chat as Markdown')
+  }
+
   const deleteChat = (id: string) => {
     if (streaming?.chatId === id) stop()
     // Its files go with it.
@@ -1013,6 +1119,7 @@ export default function App() {
     if (gone) {
       removeAttachments(attachmentIds(gone.messages))
       removeRecordings(recordingIds(gone.messages))
+      removeCheckpoints(checkpointIds(gone.messages))
     }
     setChats((cs) => cs.filter((c) => c.id !== id))
     if (id === activeId) setActiveId(null)
@@ -1025,6 +1132,11 @@ export default function App() {
       if (settingsOpen || skillsOpen) return
       const mod = e.ctrlKey || e.metaKey
       if (mod && e.key.toLowerCase() === 'k') {
+        // Search all chats (opens the sidebar first when it's closed).
+        e.preventDefault()
+        setSidebarOpen(true)
+        requestSearchFocus()
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
         newChat()
       } else if (mod && e.key.toLowerCase() === 'b') {
@@ -1092,12 +1204,16 @@ export default function App() {
                         chats={chats}
                         activeId={activeId}
                         streamingChatId={streaming?.chatId ?? null}
-                        onSelect={(id) => {
+                        onSelect={(id, msgId) => {
                           setActiveId(id)
                           if (isNarrow()) setSidebarOpen(false)
+                          if (msgId) focusMessage(id, msgId)
                         }}
                         onNew={newChat}
+                        onNewIn={newChatIn}
                         onDelete={deleteChat}
+                        onExport={exportChat}
+                        onCopy={copyChat}
                         onClose={() => setSidebarOpen(false)}
                         onSettings={openSettings}
                         onSkills={() => setSkillsOpen(true)}
@@ -1115,7 +1231,7 @@ export default function App() {
                         <button className="icon-btn" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar (Ctrl+B)" title="Open sidebar (Ctrl+B)">
                           <PanelLeft size={18} />
                         </button>
-                        <button className="icon-btn" onClick={newChat} aria-label="New chat (Ctrl+K)" title="New chat (Ctrl+K)">
+                        <button className="icon-btn" onClick={newChat} aria-label="New chat (Ctrl+Shift+O)" title="New chat (Ctrl+Shift+O)">
                           <SquarePen size={17} />
                         </button>
                         <button className="icon-btn" onClick={() => setSkillsOpen(true)} aria-label="Skills" title="Skills">
@@ -1143,6 +1259,7 @@ export default function App() {
                     onChange={(model) => setSettings((s) => ({ ...s, model }))}
                   />
                   <div className="topbar__spacer" data-tauri-drag-region />
+                  <ChangesButton chat={activeChat} model={settings.model} />
                   <ProcessesButton />
                   <motion.button
                     type="button"
@@ -1165,6 +1282,7 @@ export default function App() {
                       <motion.div
                         key={activeChat.id}
                         ref={threadRef}
+                        data-chat={activeChat.id}
                         className="thread"
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
@@ -1217,6 +1335,22 @@ export default function App() {
                   onError={toast}
                   onListening={setListening}
                   canSee={models.find((m) => m.id === settings.model)?.vision === true}
+                  meter={
+                    settings.model ? (
+                      <ChatContextMeter
+                        model={settings.model}
+                        info={models.find((m) => m.id === settings.model)}
+                        messages={activeChat?.messages}
+                        systemPrompt={settings.systemPrompt}
+                        visuals={settings.visuals}
+                        light={lightFor(settings.model)}
+                        tools={settings.tools}
+                        workspace={Boolean(activeChat ? activeChat.workspace : pendingWorkspace)}
+                        preview={Boolean(preview?.url)}
+                        refresh={isStreaming}
+                      />
+                    ) : undefined
+                  }
                   above={
                     settings.tools.enabled ? (
                       <WorkspaceChip
@@ -1262,6 +1396,7 @@ export default function App() {
                       stop()
                       removeAttachments(chatsRef.current.flatMap((c) => attachmentIds(c.messages)))
                       removeRecordings(chatsRef.current.flatMap((c) => recordingIds(c.messages)))
+                      removeCheckpoints(chatsRef.current.flatMap((c) => checkpointIds(c.messages)))
                       setChats([])
                       setActiveId(null)
                     }}

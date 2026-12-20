@@ -4,11 +4,14 @@ import { Clapperboard, Feather, FolderOpen, MonitorSmartphone, Plug, RefreshCw, 
 import type { ModelInfo, ProviderProblem, ProviderState, Settings } from '../lib/types'
 import { isClaudeModel } from '../lib/providers'
 import { ProvidersSection } from './ProvidersSection'
+import { McpSettings } from './McpSettings'
 import { EffortControl } from './EffortControl'
+import { SearchKeyRow } from './SearchKey'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
 import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
+import { CheckpointUsage } from './Changes'
 import './workspace.css'
 
 interface Props {
@@ -198,6 +201,10 @@ export function SettingsPanel({
           </Section>
 
           <Section>
+            <McpSettings toast={toast} />
+          </Section>
+
+          <Section>
             <div className="field-row">
               <div>
                 <div className="field-label">
@@ -240,6 +247,7 @@ export function SettingsPanel({
               ) : null}
               .
             </p>
+            <CheckpointUsage epoch={chatCount * 1000 + usageEpoch} />
             <button
               className={`danger-btn ${confirm ? 'danger-btn--confirm' : ''}`}
               disabled={chatCount === 0}
@@ -308,6 +316,7 @@ function ToolsSection({ value, onChange }: { value: Settings['tools']; onChange:
                 <ToolOpt key={t.name} tool={t} on={!value.off.includes(t.name)} index={i} onToggle={() => toggle(t.name)} />
               ))}
             </ul>
+            {!value.off.includes('web_search') && <SearchKeyRow />}
 
             <div className="tool-group">
               <FolderOpen size={13} aria-hidden />

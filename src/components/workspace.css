@@ -1075,3 +1075,47 @@
     padding-left: 0;
   }
 }
+
+/* ---------- project instructions row (folder menu) ---------- */
+.ws-menu__instr .ws-menu__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-menu__instr .ws-menu__label svg {
+  flex: none;
+  color: var(--a1);
+}
+
+.ws-menu__instr b {
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-menu__open {
+  flex: none;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+
+.ws-menu__open:hover,
+.ws-menu__open:focus-visible {
+  color: var(--text);
+  background: rgba(124, 220, 255, 0.1);
+  border-color: rgba(124, 220, 255, 0.35);
+  outline: none;
+}

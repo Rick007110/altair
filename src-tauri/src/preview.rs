@@ -29,15 +29,15 @@ use tauri::{
 use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, take_pwstr};
 use windows_core::{BOOL, HSTRING, PWSTR};
 
-use crate::{ApiError, ApiResult, api_err, devtools, recording, workspace};
+use crate::{ApiError, ApiResult, api_err, devtools, recording, sidebyside, workspace};
 
 pub const LABEL: &str = "preview";
 /// The isolated world our script lives in, and the binding it reports through (only exposed there).
-const WORLD: &str = "altair";
-const BINDING: &str = "__altairReport";
-const PAGE_JS: &str = include_str!("preview.js");
+pub(crate) const WORLD: &str = "altair";
+pub(crate) const BINDING: &str = "__altairReport";
+pub(crate) const PAGE_JS: &str = include_str!("preview.js");
 /// The preview's own browsing data (cookies, storage), apart from the app's.
-const PROFILE: [u8; 16] = *b"altair-preview\0\0";
+pub(crate) const PROFILE: [u8; 16] = *b"altair-preview\0\0";
 /// The app's own custom protocols are served on `http://<scheme>.localhost`: never in the preview.
 const APP_HOSTS: &[&str] = &["tauri.localhost", "ipc.localhost", "asset.localhost"];
 
@@ -54,6 +54,9 @@ const MAX_CONSOLE: usize = 200;
 const MAX_CONSOLE_TEXT: usize = 2000;
 const MAX_TYPE: usize = 20_000;
 const MAX_SELECTOR: usize = 1000;
+/// Guide lines drawn over the page: at most this many, at most this far out (CSS px).
+const MAX_GUIDES: usize = 200;
+const MAX_GUIDE_POS: f64 = 100_000.0;
 
 /* -------------------------------------------------------------- state --- */
 
@@ -62,6 +65,8 @@ pub struct Preview {
     inner: Mutex<Inner>,
     /// Only one `preview_open` creates the webview at a time.
     open_lock: tokio::sync::Mutex<()>,
+    /// Guide updates reach the page one at a time, each with the latest lines.
+    guides_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -74,6 +79,9 @@ struct Inner {
     world: Option<i64>,
     console: VecDeque<Entry>,
     last_id: u64,
+    /// The ruler guides drawn over the page (kept for the next document) and whether they show.
+    guides: Vec<GuideLine>,
+    guides_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,7 +108,7 @@ fn not_open() -> ApiError {
     api_err(409, "The preview isn't open")
 }
 
-fn webview(app: &AppHandle) -> ApiResult<Webview> {
+pub(crate) fn webview(app: &AppHandle) -> ApiResult<Webview> {
     app.get_webview(LABEL).ok_or_else(not_open)
 }
 
@@ -146,7 +154,7 @@ pub fn local_url(raw: &str) -> ApiResult<Url> {
 }
 
 /// Navigations the preview may make: local pages, and the blank page it starts on.
-fn may_navigate(url: &Url) -> bool {
+pub(crate) fn may_navigate(url: &Url) -> bool {
     url.as_str() == "about:blank" || is_local(url)
 }
 
@@ -161,7 +169,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    fn check(self) -> ApiResult<Self> {
+    pub(crate) fn check(self) -> ApiResult<Self> {
         if [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite()) {
             Ok(Bounds { x: self.x.max(0.0), y: self.y.max(0.0), width: self.width.max(1.0), height: self.height.max(1.0) })
         } else {
@@ -169,12 +177,12 @@ impl Bounds {
         }
     }
 
-    fn rect(self) -> Rect {
+    pub(crate) fn rect(self) -> Rect {
         Rect { position: LogicalPosition::new(self.x, self.y).into(), size: LogicalSize::new(self.width, self.height).into() }
     }
 }
 
-fn clean_scale(scale: Option<f64>) -> ApiResult<f64> {
+pub(crate) fn clean_scale(scale: Option<f64>) -> ApiResult<f64> {
     match scale {
         None => Ok(1.0),
         Some(s) if s.is_finite() && s > 0.0 => Ok(s.clamp(0.1, 4.0)),
@@ -234,7 +242,7 @@ fn builder(app: &AppHandle) -> WebviewBuilder<Wry> {
 /// Removes every script Tauri and wry added to run on new documents (the IPC bridge, the invoke
 /// key, `window.ipc`). WebView2 numbers these scripts in order, so adding one more tells us the
 /// highest id. Fails closed: if the ids aren't numbers, the preview isn't opened.
-async fn strip_injected_scripts(wv: &Webview) -> ApiResult<()> {
+pub(crate) async fn strip_injected_scripts(wv: &Webview) -> ApiResult<()> {
     devtools::on_ui(wv, |core, tx| {
         let remover = core.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |status, id| {
@@ -295,14 +303,24 @@ async fn attach_devtools(app: &AppHandle, wv: &Webview) -> ApiResult<()> {
     .await?;
     let a = app.clone();
     devtools::subscribe(wv, "Runtime.bindingCalled", move |p| on_report(&a, &p)).await?;
-    // Pick mode stays on across navigations: the new document's script starts with it off.
+    // Pick mode and the guides stay across navigations: the new document's script starts
+    // without them.
     let a = app.clone();
     devtools::subscribe(wv, "Page.domContentEventFired", move |_| {
-        if inner(&a).pick {
+        let (pick, guides) = {
+            let i = inner(&a);
+            (i.pick, !i.guides.is_empty())
+        };
+        if pick || guides {
             let app = a.clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(wv) = webview(&app) {
-                    let _ = run(&app, &wv, "__altair.pick(true)").await;
+                    if pick {
+                        let _ = run(&app, &wv, "__altair.pick(true)").await;
+                    }
+                    if guides {
+                        let _ = apply_guides(&app, &wv).await;
+                    }
                 }
             });
         }
@@ -437,7 +455,21 @@ async fn world(app: &AppHandle, wv: &Webview) -> ApiResult<i64> {
 /// Runs `expression` (a call on `__altair`) in our isolated world and returns its value. The
 /// script is sent along each time; it does nothing when it's already there.
 pub(crate) async fn run(app: &AppHandle, wv: &Webview, expression: &str) -> ApiResult<Value> {
-    let expression = format!("{PAGE_JS}\n;({expression})");
+    evaluate(app, wv, &format!("{PAGE_JS}\n;({expression})")).await
+}
+
+/// Like `run`, without sending the script along when it's already in the page (for calls made
+/// many times a second, like moving a guide).
+pub(crate) async fn run_quick(app: &AppHandle, wv: &Webview, expression: &str) -> ApiResult<Value> {
+    const MISSING: &str = "\u{0}altair-missing";
+    let guarded = format!("typeof __altair === 'undefined' ? {} : ({expression})", js(MISSING));
+    match evaluate(app, wv, &guarded).await? {
+        Value::String(s) if s == MISSING => run(app, wv, expression).await,
+        v => Ok(v),
+    }
+}
+
+pub(crate) async fn evaluate(app: &AppHandle, wv: &Webview, expression: &str) -> ApiResult<Value> {
     let mut retried = false;
     loop {
         let context = world(app, wv).await?;
@@ -459,11 +491,11 @@ pub(crate) async fn run(app: &AppHandle, wv: &Webview, expression: &str) -> ApiR
     }
 }
 
-fn js(s: &str) -> String {
+pub(crate) fn js(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-fn check_selector(selector: &str) -> ApiResult<&str> {
+pub(crate) fn check_selector(selector: &str) -> ApiResult<&str> {
     let s = selector.trim();
     if s.is_empty() {
         return Err(api_err(400, "The selector is empty"));
@@ -475,7 +507,7 @@ fn check_selector(selector: &str) -> ApiResult<&str> {
 }
 
 /// The script's `{ error }` replies as API errors.
-fn page_error(reply: &Value, selector: &str) -> Option<ApiError> {
+pub(crate) fn page_error(reply: &Value, selector: &str) -> Option<ApiError> {
     let desc = reply["desc"].as_str().unwrap_or(selector);
     Some(match reply["error"].as_str()? {
         "none" => api_err(404, format!("No element matches {selector}")),
@@ -486,7 +518,7 @@ fn page_error(reply: &Value, selector: &str) -> Option<ApiError> {
     })
 }
 
-async fn run_on(app: &AppHandle, wv: &Webview, selector: &str, call: &str) -> ApiResult<Value> {
+pub(crate) async fn run_on(app: &AppHandle, wv: &Webview, selector: &str, call: &str) -> ApiResult<Value> {
     let reply = run(app, wv, call).await?;
     match page_error(&reply, selector) {
         Some(e) => Err(e),
@@ -496,17 +528,17 @@ async fn run_on(app: &AppHandle, wv: &Webview, selector: &str, call: &str) -> Ap
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Metrics {
-    dpr: f64,
-    scroll_x: f64,
-    scroll_y: f64,
-    width: f64,
-    height: f64,
-    content_width: f64,
-    content_height: f64,
+pub(crate) struct Metrics {
+    pub(crate) dpr: f64,
+    pub(crate) scroll_x: f64,
+    pub(crate) scroll_y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) content_width: f64,
+    pub(crate) content_height: f64,
 }
 
-async fn metrics(app: &AppHandle, wv: &Webview) -> ApiResult<Metrics> {
+pub(crate) async fn metrics(app: &AppHandle, wv: &Webview) -> ApiResult<Metrics> {
     let reply = run(app, wv, "__altair.metrics()").await?;
     let mut m: Metrics = serde_json::from_value(reply).map_err(|e| api_err(500, format!("Bad page metrics: {e}")))?;
     if !(m.dpr.is_finite() && m.dpr > 0.0) {
@@ -515,15 +547,76 @@ async fn metrics(app: &AppHandle, wv: &Webview) -> ApiResult<Metrics> {
     Ok(m)
 }
 
+/* ------------------------------------------------------------- guides --- */
+
+/// A ruler guide: `h` is a horizontal line at viewport y = `pos`, `v` a vertical one at x = `pos`
+/// (page CSS pixels from the viewport's corner, what the rulers measure). `live` is the one being
+/// dragged, `removing` one let go over its ruler would be removed.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct GuideLine {
+    axis: String,
+    pos: f64,
+    #[serde(default)]
+    live: bool,
+    #[serde(default)]
+    removing: bool,
+}
+
+fn clean_guides(guides: Vec<GuideLine>) -> ApiResult<Vec<GuideLine>> {
+    if guides.len() > MAX_GUIDES {
+        return Err(api_err(400, format!("Too many guides (at most {MAX_GUIDES})")));
+    }
+    guides
+        .into_iter()
+        .map(|g| {
+            if g.axis != "h" && g.axis != "v" {
+                return Err(api_err(400, "A guide's axis is 'h' or 'v'"));
+            }
+            if !g.pos.is_finite() || g.pos < 0.0 || g.pos > MAX_GUIDE_POS {
+                return Err(api_err(400, "Bad guide position"));
+            }
+            Ok(GuideLine { pos: (g.pos * 100.0).round() / 100.0, ..g })
+        })
+        .collect()
+}
+
+/// Draws the stored guides in the page (our isolated world's overlay), at the current zoom so a
+/// line stays one screen pixel thick.
+async fn apply_guides(app: &AppHandle, wv: &Webview) -> ApiResult<()> {
+    let state = app.state::<Preview>();
+    let _turn = state.guides_lock.lock().await;
+    let payload = {
+        let i = state.inner.lock().unwrap();
+        json!({ "list": i.guides, "visible": i.guides_visible, "zoom": if i.zoom > 0.0 { i.zoom } else { 1.0 } })
+    };
+    run_quick(app, wv, &format!("__altair.guides({payload})")).await.map(|_| ())
+}
+
+/// Runs `work` (a capture) with our overlay (guides, pick highlight) out of the picture.
+async fn without_overlay<T>(app: &AppHandle, wv: &Webview, work: impl Future<Output = ApiResult<T>>) -> ApiResult<T> {
+    let shown = {
+        let i = inner(app);
+        i.pick || (i.guides_visible && !i.guides.is_empty())
+    };
+    if !shown {
+        return work.await;
+    }
+    // Resolves once the page has painted without it.
+    let _ = run_quick(app, wv, "__altair.hold(true)").await;
+    let out = work.await;
+    let _ = run_quick(app, wv, "__altair.hold(false)").await;
+    out
+}
+
 /* -------------------------------------------------------- screenshots --- */
 
 /// A rectangle in document CSS pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Clip {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 /// The factor that brings `width`×`height` down to `max` on its longest side (never up).
@@ -592,10 +685,23 @@ pub struct Shot {
     data: String,
     width: u32,
     height: u32,
+    /// What the image shows, in viewport CSS pixels (the rulers' and `preview_inspect`'s
+    /// coordinates: the document position minus the scroll).
+    area: Area,
+    /// The viewport's CSS size and scroll position when it was taken.
+    viewport: Area,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 /// The WebView2 zoom factor the preview is at.
-fn zoom(app: &AppHandle) -> f64 {
+pub(crate) fn zoom(app: &AppHandle) -> f64 {
     let z = inner(app).zoom;
     if z > 0.0 { z } else { 1.0 }
 }
@@ -608,7 +714,7 @@ fn cdp_clip(clip: Clip, fit: f64, dpr: f64, zoom: f64) -> Value {
 
 /// Captures `clip` (document CSS pixels) at one image pixel per CSS pixel, scaled down to
 /// `MAX_SIDE`. Input coordinates are CSS pixels, so the model can click what it sees.
-async fn capture(wv: &Webview, clip: Clip, m: &Metrics, zoom: f64, beyond_viewport: bool) -> ApiResult<Shot> {
+pub(crate) async fn capture(wv: &Webview, clip: Clip, m: &Metrics, zoom: f64, beyond_viewport: bool) -> ApiResult<Shot> {
     if clip.width < 1.0 || clip.height < 1.0 {
         return Err(api_err(422, "There's nothing to capture (the area has no size)"));
     }
@@ -627,7 +733,14 @@ async fn capture(wv: &Webview, clip: Clip, m: &Metrics, zoom: f64, beyond_viewpo
     let data = reply["data"].as_str().ok_or_else(|| api_err(500, "The screenshot came back empty"))?.to_string();
     let bytes = base64::engine::general_purpose::STANDARD.decode(&data).map_err(|e| api_err(500, format!("Bad screenshot data: {e}")))?;
     let (width, height) = image_size(&bytes).unwrap_or(((clip.width * fit).round() as u32, (clip.height * fit).round() as u32));
-    Ok(Shot { mime: if png { "image/png" } else { "image/jpeg" }, data, width, height })
+    Ok(Shot {
+        mime: if png { "image/png" } else { "image/jpeg" },
+        data,
+        width,
+        height,
+        area: Area { x: clip.x - m.scroll_x, y: clip.y - m.scroll_y, width: clip.width, height: clip.height },
+        viewport: Area { x: m.scroll_x, y: m.scroll_y, width: m.width, height: m.height },
+    })
 }
 
 /* ------------------------------------------------------------- picking --- */
@@ -676,7 +789,7 @@ async fn picked(app: &AppHandle, message: Value) {
         Ok(clip) => match metrics(app, &wv).await {
             Ok(m) => {
                 let clip = padded(clip, CLIP_PAD, &m);
-                capture(&wv, clip, &m, zoom(app), !inside_viewport(clip, &m)).await.ok()
+                without_overlay(app, &wv, capture(&wv, clip, &m, zoom(app), !inside_viewport(clip, &m))).await.ok()
             }
             Err(_) => None,
         },
@@ -698,7 +811,7 @@ async fn picked(app: &AppHandle, message: Value) {
             "box": { "x": num(&b["x"]), "y": num(&b["y"]), "width": num(&b["width"]), "height": num(&b["height"]) },
             "html": text("html", 2100),
             "styles": styles,
-            "screenshot": screenshot.map(|s| json!({ "mime": s.mime, "data": s.data })),
+            "screenshot": screenshot,
         }),
     );
 }
@@ -754,6 +867,8 @@ fn emit_state(app: &AppHandle) {
 /// Closes the preview (with the main window, or from the UI).
 pub fn close(app: &AppHandle) {
     recording::abort(app, recording::Reason::Closed);
+    // The side-by-side pages go with it.
+    sidebyside::close(app);
     if let Some(wv) = app.get_webview(LABEL) {
         let _ = wv.close();
     }
@@ -802,6 +917,13 @@ pub async fn preview_bounds(app: AppHandle, state: State<'_, Preview>, bounds: B
         };
         if changed {
             wv.set_zoom(scale).map_err(|e| api_err(500, e.to_string()))?;
+            // Lines are one screen pixel thick at any zoom.
+            if !state.inner.lock().unwrap().guides.is_empty() {
+                let (app, wv) = (app.clone(), wv.clone());
+                tauri::async_runtime::spawn(async move {
+                    let _ = apply_guides(&app, &wv).await;
+                });
+            }
         }
     }
     match visible {
@@ -858,14 +980,29 @@ pub async fn preview_screenshot(app: AppHandle, selector: Option<String>, full_p
                 return Err(api_err(422, format!("{selector} isn't visible (it has no size)")));
             }
             let clip = padded(clip, CLIP_PAD, &m);
-            capture(&wv, clip, &m, zoom(&app), !inside_viewport(clip, &m)).await
+            without_overlay(&app, &wv, capture(&wv, clip, &m, zoom(&app), !inside_viewport(clip, &m))).await
         }
         None if full_page == Some(true) => {
             let clip = Clip { x: 0.0, y: 0.0, width: m.content_width, height: m.content_height.min(MAX_FULL_HEIGHT) };
-            capture(&wv, clip, &m, zoom(&app), true).await
+            without_overlay(&app, &wv, capture(&wv, clip, &m, zoom(&app), true)).await
         }
-        None => capture(&wv, Clip { x: m.scroll_x, y: m.scroll_y, width: m.width, height: m.height }, &m, zoom(&app), false).await,
+        None => {
+            let clip = Clip { x: m.scroll_x, y: m.scroll_y, width: m.width, height: m.height };
+            without_overlay(&app, &wv, capture(&wv, clip, &m, zoom(&app), false)).await
+        }
     }
+}
+
+#[tauri::command]
+pub async fn preview_guides(app: AppHandle, state: State<'_, Preview>, guides: Vec<GuideLine>, visible: bool) -> ApiResult<()> {
+    let guides = clean_guides(guides)?;
+    let wv = webview(&app)?;
+    {
+        let mut i = state.inner.lock().unwrap();
+        i.guides = guides;
+        i.guides_visible = visible;
+    }
+    apply_guides(&app, &wv).await
 }
 
 #[derive(Debug, Serialize)]
@@ -1177,6 +1314,22 @@ mod tests {
         let ex = json!({ "text": "Uncaught", "exception": { "description": "TypeError: x is undefined\n    at f (app.js:1:2)" } });
         assert!(exception_text(&ex).starts_with("TypeError: x is undefined"));
         assert_eq!(exception_text(&json!({ "text": "Uncaught", "url": "http://localhost/a.js", "lineNumber": 9 })), "Uncaught (http://localhost/a.js:10)");
+    }
+
+    #[test]
+    fn guide_arguments() {
+        let g = |axis: &str, pos: f64| GuideLine { axis: axis.into(), pos, live: false, removing: false };
+        let ok = clean_guides(vec![g("h", 0.0), g("v", 120.456), g("h", 100_000.0)]).unwrap();
+        assert_eq!(ok.iter().map(|g| g.pos).collect::<Vec<_>>(), [0.0, 120.46, 100_000.0]);
+        assert!(clean_guides(Vec::new()).unwrap().is_empty());
+        for bad in [g("x", 10.0), g("", 10.0), g("H", 10.0), g("h", -1.0), g("v", f64::NAN), g("v", f64::INFINITY), g("h", 100_001.0)] {
+            assert_eq!(clean_guides(vec![bad.clone()]).expect_err(&format!("{bad:?}")).status, 400);
+        }
+        assert_eq!(clean_guides(vec![g("h", 1.0); MAX_GUIDES]).unwrap().len(), MAX_GUIDES);
+        assert_eq!(clean_guides(vec![g("h", 1.0); MAX_GUIDES + 1]).unwrap_err().status, 400);
+        // From the UI's JSON, `live` and `removing` optional.
+        let parsed: Vec<GuideLine> = serde_json::from_value(json!([{ "axis": "v", "pos": 5 }, { "axis": "h", "pos": 9, "live": true }])).unwrap();
+        assert!(!parsed[0].live && parsed[1].live);
     }
 
     #[test]

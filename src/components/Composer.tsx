@@ -35,6 +35,8 @@ interface Props {
   above?: ReactNode
   /** The picked model can see images (`vision: true`); otherwise image chips carry a warning. */
   canSee?: boolean
+  /** Shown first among the buttons by Send (the context meter). */
+  meter?: ReactNode
 }
 
 /** A piece of dictated text that is still animating in, from `start` to the next chunk. */
@@ -68,7 +70,7 @@ function mirror(text: string, chunks: Chunk[]): ReactNode {
 }
 
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
-  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening, above, canSee },
+  { streaming, disabled, dictationBlocked, onSend, onOpenSkills, onStop, onError, onListening, above, canSee, meter },
   ref,
 ) {
   const [text, setText] = useState('')
@@ -504,6 +506,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           </AnimatePresence>
 
           <div className="composer__actions">
+            {meter}
             <input
               ref={fileInput}
               type="file"

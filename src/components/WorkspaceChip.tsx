@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronDown, Folder, FolderPlus, FolderSync, FolderX, ShieldCheck, TriangleAlert, Zap } from 'lucide-react'
+import { ChevronDown, FilePlus, FileText, Folder, FolderPlus, FolderSync, FolderX, ShieldCheck, TriangleAlert, Zap } from 'lucide-react'
 import { ApiError, pickWorkspace, workspaceInfo } from '../lib/api'
+import { cachedInstructionsFile, createInstructions, loadInstructions, onInstructionsChange, openInstructions } from '../lib/projectInstructions'
 import './workspace.css'
 
 /** `D:\code\altair\` → `altair` */
@@ -26,6 +27,48 @@ export function WorkspaceChip({ workspace, auto, onChange, onMode, onError }: Pr
   const [health, setHealth] = useState<Health>('ok')
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false)
+  // The folder's instructions file (ALTAIR.md, AGENTS.md…), null when it has none.
+  const [instr, setInstr] = useState<string | null>(null)
+
+  useEffect(() => {
+    setInstr(workspace ? cachedInstructionsFile(workspace) : null)
+    if (!workspace) return
+    let live = true
+    const sync = () => live && setInstr(cachedInstructionsFile(workspace))
+    const off = onInstructionsChange(sync)
+    const check = () => void loadInstructions(workspace).then(sync)
+    check()
+    window.addEventListener('focus', check)
+    return () => {
+      live = false
+      off()
+      window.removeEventListener('focus', check)
+    }
+  }, [workspace])
+
+  useEffect(() => {
+    if (menu && workspace) void loadInstructions(workspace)
+  }, [menu, workspace])
+
+  const openInstr = async () => {
+    if (!workspace) return
+    setMenu(false)
+    try {
+      await openInstructions(workspace)
+    } catch (e) {
+      onError(`Couldn't open the instructions file: ${(e as Error).message}`)
+    }
+  }
+
+  const createInstr = async () => {
+    if (!workspace) return
+    setMenu(false)
+    try {
+      await createInstructions(workspace)
+    } catch (e) {
+      onError(`Couldn't create ALTAIR.md: ${(e as Error).message}`)
+    }
+  }
   const wrap = useRef<HTMLDivElement>(null)
   const chip = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -203,6 +246,28 @@ export function WorkspaceChip({ workspace, auto, onChange, onMode, onError }: Pr
             <button type="button" role="menuitem" className="ws-menu__item" onClick={pick}>
               <FolderSync size={14} aria-hidden /> Change folder
             </button>
+
+            {health === 'ok' &&
+              (instr ? (
+                <div className="ws-menu__mode ws-menu__instr" title="Altair follows this file in every reply in this folder">
+                  <span className="ws-menu__label">
+                    <FileText size={13} aria-hidden /> Instructions: <b>{instr.split('/').pop()}</b>
+                  </span>
+                  <button type="button" role="menuitem" className="ws-menu__open" onClick={openInstr}>
+                    Open
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ws-menu__item"
+                  onClick={createInstr}
+                  title="A file with instructions Altair follows in every reply in this folder"
+                >
+                  <FilePlus size={14} aria-hidden /> Create ALTAIR.md
+                </button>
+              ))}
 
             <div className="ws-menu__mode">
               <span className="ws-menu__label">File changes</span>

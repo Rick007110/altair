@@ -5,13 +5,23 @@
 //! provider-neutral events (see `providers.rs`) over a Tauri channel.
 
 mod attachments;
+mod audit;
+mod checkpoints;
 mod claude;
 mod commands;
 mod devtools;
+mod export;
+mod git;
+mod local_context;
+mod local_errors;
+mod mcp;
 mod preview;
+mod project;
 mod providers;
 mod recording;
+mod search;
 mod serve;
+mod sidebyside;
 mod web;
 mod workspace;
 
@@ -40,10 +50,16 @@ const OUTRO: Duration = Duration::from_millis(480);
 struct ApiError {
     message: String,
     status: u16,
+    /// The server's own words, when `message` is a plain rewording of them (local servers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    /// What went wrong, for the UI to offer a fix (`local_errors::Cause::code`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
 }
 
 fn api_err(status: u16, message: impl Into<String>) -> ApiError {
-    ApiError { message: message.into(), status }
+    ApiError { message: message.into(), status, detail: None, code: None }
 }
 
 type ApiResult<T> = Result<T, ApiError>;
@@ -174,9 +190,24 @@ fn upstream_message(status: u16, body: &str) -> String {
 
 fn reach_error(t: &Target, e: reqwest::Error) -> ApiError {
     if t.p.local && e.is_connect() {
-        api_err(503, format!("{} isn't running", t.name))
+        ApiError {
+            message: local_errors::not_running(&t.name, &t.url),
+            status: 503,
+            detail: Some(e.to_string()),
+            code: Some(local_errors::Cause::NotRunning.code()),
+        }
     } else {
         api_err(502, format!("Could not reach {}: {e}", t.name))
+    }
+}
+
+/// A failed reply as the user reads it: for a local server's known errors (no model loaded, out
+/// of context, out of memory…) a plain message, with the server's own words kept as `detail`.
+fn reply_error(t: &Target, model: &str, status: u16, message: String, body: &str) -> ApiError {
+    let explained = if t.p.local { local_errors::explain(t.p.id, &t.name, model, status, &message, body) } else { None };
+    match explained {
+        Some(e) => ApiError { message: e.message, status, detail: Some(message), code: Some(e.cause.code()) },
+        None => api_err(status, message),
     }
 }
 
@@ -260,32 +291,18 @@ async fn fetch_models(http: &reqwest::Client, t: &Target) -> ApiResult<Vec<Model
         })
         .collect();
     if p.id == "lmstudio" {
-        let vlm = lmstudio_vlms(http, t).await;
+        // LM Studio's own API says which models see (`type: "vlm"`) and their context windows.
+        let info = local_context::lmstudio_models(http, t).await;
         for m in &mut models {
-            m.vision |= m.id.split_once(':').is_some_and(|(_, raw)| vlm.iter().any(|v| v == raw));
+            let raw = m.id.split_once(':').map_or("", |(_, raw)| raw);
+            if let Some(i) = info.iter().find(|i| i.id == raw) {
+                m.vision |= i.vision;
+                m.context = m.context.or(i.context);
+            }
         }
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(models)
-}
-
-/// The models LM Studio's own API lists as `type: "vlm"`. Empty when that API isn't there
-/// (an older LM Studio, or another server on its address): it never fails the model list.
-async fn lmstudio_vlms(http: &reqwest::Client, t: &Target) -> Vec<String> {
-    let Some(base) = t.url.strip_suffix("/v1") else { return Vec::new() };
-    let request = with_auth(http.get(format!("{base}/api/v0/models")), &t.key).timeout(Duration::from_secs(2)).send();
-    let Ok(resp) = request.await else { return Vec::new() };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(data) = resp.json::<Value>().await else { return Vec::new() };
-    data["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["type"] == "vlm")
-        .filter_map(|m| m["id"].as_str().map(str::to_string))
-        .collect()
 }
 
 #[derive(Serialize)]
@@ -422,12 +439,13 @@ async fn chat_stream(
                     if (200..300).contains(&status) {
                         break resp;
                     }
-                    let message = upstream_message(status, &resp.text().await.unwrap_or_default());
+                    let text = resp.text().await.unwrap_or_default();
+                    let message = upstream_message(status, &text);
                     // A model that can't see: say so, with no retry that would quietly drop the images.
                     if providers::rejects_images(status, &message) && providers::has_images(&body) {
                         return Err(api_err(400, providers::NO_VISION));
                     }
-                    attempt = providers::retry(attempt, &body, status, &message).ok_or_else(|| api_err(status, message))?;
+                    attempt = providers::retry(attempt, &body, status, &message).ok_or_else(|| reply_error(&t, model, status, message, &text))?;
                 };
 
                 let mut stream = resp.bytes_stream();
@@ -435,6 +453,13 @@ async fn chat_stream(
                 let mut st = SseState::default();
                 let handle = |line: &[u8], st: &mut SseState| -> ApiResult<()> {
                     for e in providers::openai_line(&String::from_utf8_lossy(line), st) {
+                        // A local server's error mid-stream ("context size exceeded"…), in plain words.
+                        if let Event::Error { message, status } = &e {
+                            let err = reply_error(&t, model, *status, message.clone(), "");
+                            if err.detail.is_some() {
+                                return Err(err);
+                            }
+                        }
                         send(e)?;
                     }
                     Ok(())
@@ -674,8 +699,10 @@ pub fn run() {
         .manage(workspace::Workspaces::default())
         .manage(commands::Processes::default())
         .manage(preview::Preview::default())
+        .manage(sidebyside::SideBySide::default())
         .manage(recording::Recordings::default())
         .manage(serve::Servers::default())
+        .manage(mcp::Mcp::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 preview::close(window.app_handle());
@@ -692,6 +719,10 @@ pub fn run() {
                 }
                 *state.config_path.lock().unwrap() = Some(path);
                 app.state::<workspace::Workspaces>().load(dir.join("workspaces.json"));
+                // MCP servers start with the app (docs/CONTRACT-mcp.md).
+                let mcp = app.state::<mcp::Mcp>().inner().clone();
+                mcp.load(app.handle().clone(), dir.join("mcp.json"));
+                tauri::async_runtime::spawn(async move { mcp.start_all() });
             }
             // Safety net: never leave the user staring at the splash forever.
             let handle = app.handle().clone();
@@ -712,6 +743,12 @@ pub fn run() {
                 chat_stream,
                 cancel_chat,
                 fetch_url,
+                local_context::model_context,
+                local_context::load_local_model,
+                search::web_search,
+                search::search_key_status,
+                search::set_search_key,
+                search::clear_search_key,
                 transcribe,
                 app_ready,
                 attachments::save_attachment,
@@ -727,6 +764,19 @@ pub fn run() {
                 workspace::preview_edit,
                 workspace::apply_write,
                 workspace::apply_edit,
+                checkpoints::checkpoint_info,
+                checkpoints::checkpoint_undo,
+                checkpoints::checkpoint_redo,
+                checkpoints::checkpoint_diff,
+                checkpoints::delete_checkpoints,
+                checkpoints::checkpoints_usage,
+                git::git_status,
+                git::git_diff,
+                git::git_commit,
+                project::project_instructions,
+                project::open_instructions,
+                project::create_instructions,
+                export::export_markdown,
                 commands::run_command,
                 commands::cancel_command,
                 commands::command_output,
@@ -745,7 +795,14 @@ pub fn run() {
                 preview::preview_console,
                 preview::preview_pick,
                 preview::preview_state,
+                preview::preview_guides,
                 preview::find_dev_command,
+                audit::preview_audit,
+                audit::preview_highlight,
+                sidebyside::preview_sbs_open,
+                sidebyside::preview_sbs_bounds,
+                sidebyside::preview_sbs_close,
+                sidebyside::preview_sbs_screenshot,
                 serve::serve_folder,
                 serve::stop_serving,
                 recording::recording_start,
@@ -756,7 +813,18 @@ pub fn run() {
                 recording::recording_meta,
                 recording::recording_video,
                 recording::delete_recordings,
-                recording::recordings_usage
+                recording::recordings_usage,
+                mcp::mcp_servers,
+                mcp::mcp_save,
+                mcp::mcp_remove,
+                mcp::mcp_set_enabled,
+                mcp::mcp_set_tool,
+                mcp::mcp_set_always,
+                mcp::mcp_restart,
+                mcp::mcp_log,
+                mcp::mcp_import,
+                mcp::mcp_call,
+                mcp::mcp_cancel
             ]);
             move |invoke| {
                 if !TRUSTED_WEBVIEWS.contains(&invoke.message.webview_ref().label()) {

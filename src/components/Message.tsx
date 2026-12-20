@@ -7,12 +7,14 @@ import { prettyModel } from '../lib/storage'
 import { Markdown } from './Markdown'
 import { Orb } from './Orb'
 import { ToolCard } from './ToolCard'
+import { ReplyChanges } from './Changes'
 import { CopyButton, CountUp } from './bits'
 import { skillLook } from '../lib/skillGallery'
 import { findSkill, getSkills } from '../lib/skills'
 import { MessageAttachments } from './Attachments'
 import { MessagePicks } from './canvas/Picks'
 import { RecordingPlayer } from './canvas/RecordingPlayer'
+import { ErrorExtras } from './ErrorExtras'
 import './skills/skillMenu.css'
 
 const spring = { type: 'spring', stiffness: 380, damping: 30 } as const
@@ -125,15 +127,13 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
 
         <ReplyNotes msg={msg} streaming={streaming} />
 
+        {!streaming && msg.checkpoint ? <ReplyChanges msg={msg} /> : null}
+
         {msg.error && (
           <motion.div className="error-card" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: [-8, 6, -4, 2, 0] }} transition={{ duration: 0.45 }}>
             <strong>Something went wrong.</strong>
             <span>{msg.error}</span>
-            {onRegenerate && (
-              <button className="pill-btn" onClick={onRegenerate}>
-                <RotateCcw size={14} /> Try again
-              </button>
-            )}
+            <ErrorExtras msg={msg} onRegenerate={onRegenerate} />
           </motion.div>
         )}
 

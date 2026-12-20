@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event'
 import {
   ArrowLeft,
   ArrowRight,
+  ClipboardCheck,
+  Columns3,
   Crosshair,
   ExternalLink,
   Globe,
@@ -24,6 +26,7 @@ import {
   findDevCommand,
   previewBounds,
   previewClose,
+  previewGuides,
   previewNav,
   previewOpen,
   previewPick,
@@ -56,7 +59,11 @@ import { DeviceFrame, RULER, layoutPage } from './DeviceFrame'
 import { Recorder } from './Recorder'
 import { getRecorder, stopRecording, toggleRecording, useRecorder } from '../../lib/recording'
 import { Rulers } from './Rulers'
-import { Guides, useGuideDrag, type Guide } from './Guides'
+import { Guides, shownGuides, useGuideDrag, type Guide } from './Guides'
+import { setPageGuides } from '../../lib/rulerImage'
+import { getSideBySide, layoutSideBySide, setSideBySide, useSideBySide } from '../../lib/sideBySide'
+import { SideBySide, type SbsHandle } from './SideBySide'
+import { AuditPanel } from './Audit'
 import './canvas.css'
 
 /*
@@ -165,7 +172,23 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
   const pageRef = useRef<HTMLDivElement>(null)
   const [stage, setStage] = useState({ w: 0, h: 0 })
   const [rulers, setRulers] = useState(savedRulers)
-  const page = useMemo(() => layoutPage(stage.w, stage.h, preview.device, rulers), [stage.w, stage.h, preview.device, rulers])
+  // Side by side (contract §7): the main page is the Desktop one of three, and has no rulers.
+  const sideBySide = useSideBySide().on
+  const sbsLayout = useMemo(() => layoutSideBySide(stage.w, stage.h), [stage.w, stage.h])
+  const page = useMemo(() => {
+    if (!sideBySide) return layoutPage(stage.w, stage.h, preview.device, rulers)
+    const f = sbsLayout.frames.find((d) => d.webview === 'preview')!
+    return { x: f.x, y: f.y, w: f.w, h: f.h, scale: sbsLayout.scale, viewportW: f.viewportW, viewportH: f.viewportH, bez: { l: 0, r: 0, t: 0, b: 0 } }
+  }, [stage.w, stage.h, preview.device, rulers, sideBySide, sbsLayout])
+  // Side by side ends with the panel.
+  useEffect(() => () => setSideBySide({ on: false, frames: [] }), [])
+  // Another device chosen (here or by the model): back to one page.
+  const shownDevice = useRef(preview.device)
+  useEffect(() => {
+    if (shownDevice.current === preview.device) return
+    shownDevice.current = preview.device
+    if (getSideBySide().on) setSideBySide({ on: false })
+  }, [preview.device])
   const layoutRef = useRef(page)
   layoutRef.current = page
 
@@ -181,7 +204,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     setMorphing(true)
     const t = window.setTimeout(() => setMorphing(false), MORPH_MS)
     return () => window.clearTimeout(t)
-  }, [preview.device, rulers, reduce])
+  }, [preview.device, rulers, sideBySide, reduce])
 
   useEffect(() => {
     setPreviewLive({ device: preview.device, viewportWidth: page.viewportW, viewportHeight: page.viewportH, scale: page.scale })
@@ -196,6 +219,8 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
 
   /** The webview exists (preview_open succeeded and it wasn't closed since). */
   const webview = useRef(false)
+  /** Counts successful opens: what's kept in Rust for the page (guides) is sent again then. */
+  const [opened, setOpened] = useState(0)
   /** The address the webview shows now; a chat's url that differs means "go there". */
   const shownUrl = useRef('')
   /** Addresses that need no probe (a dev server printed it, or the page went there itself). */
@@ -203,13 +228,17 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
 
   const statusRef = useRef(status)
   statusRef.current = status
-  const flags = useRef({ animDone, present, frozen, morphing, splitDrag })
-  flags.current = { animDone, present, frozen, morphing, splitDrag }
+  /** Side by side doesn't fit the panel: no page shows. */
+  const sbsNarrow = sideBySide && !sbsLayout.fits
+  const flags = useRef({ animDone, present, frozen, morphing, splitDrag, sbsNarrow })
+  flags.current = { animDone, present, frozen, morphing, splitDrag, sbsNarrow }
 
   const visibleNow = () => {
     const f = flags.current
-    return webview.current && statusRef.current === 'live' && f.animDone && f.present && !f.frozen && !f.morphing && !isPreviewCovered()
+    return webview.current && statusRef.current === 'live' && f.animDone && f.present && !f.frozen && !f.morphing && !f.sbsNarrow && !isPreviewCovered()
   }
+  /** The side-by-side pages are placed and hidden together with the main one. */
+  const sbsHandle = useRef<SbsHandle | null>(null)
 
   const lastSent = useRef('')
   const frame = useRef(0)
@@ -222,6 +251,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
       if (!el) return
       const r = el.getBoundingClientRect()
       const visible = visibleNow()
+      sbsHandle.current?.sync(visible, now)
       const scale = layoutRef.current.scale
       const bounds = { x: r.left, y: r.top, width: r.width, height: r.height }
       const key = `${r.left}|${r.top}|${r.width}|${r.height}|${scale}|${visible}`
@@ -239,7 +269,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
 
   // Hide at once when something covers the preview (before the overlay's first frame).
   useEffect(() => subscribeCover(() => sync(true)), [sync])
-  useEffect(() => sync(true), [status, animDone, present, frozen, morphing, splitDrag, covered, sync])
+  useEffect(() => sync(true), [status, animDone, present, frozen, morphing, splitDrag, covered, sbsNarrow, sync])
 
   // Size and position: the stage's size, and anything that moves the panel (the sidebar).
   useLayoutEffect(() => {
@@ -303,6 +333,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
         }
         if (ticket !== opening.current) return
         webview.current = true
+        setOpened((n) => n + 1)
         shownUrl.current = res?.url || url
         // Rust may tidy the address (a trailing slash): the chat keeps its version.
         if (shownUrl.current !== previewRef.current.url) {
@@ -387,7 +418,10 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     keep(
       listen<{ key: string; shift?: boolean; alt?: boolean }>('preview://key', (e) => {
         const k = e.payload?.key
-        if (k?.toLowerCase() === 'r' && e.payload?.alt) toggleRecording((m) => onErrorRef.current(m))
+        if (k?.toLowerCase() === 'r' && e.payload?.alt) {
+          if (getSideBySide().on && getRecorder().phase !== 'recording') onErrorRef.current('Recording works on one device: turn off side by side first.')
+          else toggleRecording((m) => onErrorRef.current(m))
+        }
         else if (k === 'Escape') {
           if (getRecorder().phase === 'recording') void stopRecording()
         } else if (k === 'R') toggleRulersRef.current()
@@ -473,7 +507,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     }
   }
 
-  /* ---------- the snapshot while dragging ---------- */
+  /* ---------- the snapshot while the split is dragged ---------- */
   const freezeTicket = useRef(0)
   /** A drag is on: a snapshot that lands now may replace the page. */
   const freezing = useRef(false)
@@ -505,7 +539,44 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     },
     [chatKey],
   )
-  const guideDrag = useGuideDrag({ stage: stageRef, page, guides, setGuides, onDragStart: freeze, onDragEnd: unfreeze })
+  const guideDrag = useGuideDrag({ stage: stageRef, page, guides, setGuides })
+
+  // The lines across the page are drawn inside it (the HTML ones are hidden under the native
+  // page): sent on every change, at most once a frame and one call at a time, latest wins.
+  const guideLines = useMemo(
+    () => shownGuides(guides, guideDrag.drag).map((g) => ({ axis: (g.axis === 'y' ? 'h' : 'v') as 'h' | 'v', pos: g.pos, live: !!g.live, removing: !!g.removing })),
+    [guides, guideDrag.drag],
+  )
+  const guidesShown = rulers && status === 'live' && !sideBySide
+  const guideSend = useRef<{ next: Parameters<typeof previewGuides>[0] | null; busy: boolean; frame: number }>({ next: null, busy: false, frame: 0 })
+  const pumpGuides = useCallback(() => {
+    const q = guideSend.current
+    if (q.frame || q.busy || !q.next) return
+    q.frame = requestAnimationFrame(() => {
+      q.frame = 0
+      const next = q.next
+      if (!next || !webview.current) return
+      q.next = null
+      q.busy = true
+      previewGuides(next)
+        .catch(() => {})
+        .finally(() => {
+          q.busy = false
+          pumpGuides()
+        })
+    })
+  }, [])
+  useEffect(() => {
+    if (!webview.current) return
+    guideSend.current.next = { guides: guideLines, visible: guidesShown }
+    pumpGuides()
+  }, [guideLines, guidesShown, opened, pumpGuides])
+  useEffect(() => () => cancelAnimationFrame(guideSend.current.frame), [])
+  // The pictures the model gets carry the guides the user sees.
+  useEffect(() => {
+    setPageGuides(rulers && !sideBySide ? guides.map((g) => ({ axis: g.axis === 'y' ? 'h' : 'v', pos: g.pos })) : [])
+  }, [guides, rulers, sideBySide])
+  useEffect(() => () => setPageGuides([]), [])
 
   /* ---------- the split handle ---------- */
   const onSplitDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -639,6 +710,9 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
     }
   }
 
+  /* ---------- the check pane ---------- */
+  const [checkOpen, setCheckOpen] = useState(false)
+
   /* ---------- render ---------- */
   const recording = useRecorder().phase === 'recording'
   const title = pageState?.title?.trim() || (preview.url ? shortLocal(preview.url) : 'Preview')
@@ -690,7 +764,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
           <div className="pv-devices" role="radiogroup" aria-label="Device">
             {DEVICE_ORDER.map((d) => {
               const Icon = DEVICE_ICON[d]
-              const on = preview.device === d
+              const on = preview.device === d && !sideBySide
               const w = DEVICES[d].width
               return (
                 <button
@@ -699,7 +773,10 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
                   role="radio"
                   aria-checked={on}
                   className={`pv-devices__opt ${on ? 'pv-devices__opt--on' : ''}`}
-                  onClick={() => onChange({ ...preview, device: d })}
+                  onClick={() => {
+                    if (sideBySide) setSideBySide({ on: false })
+                    onChange({ ...preview, device: d })
+                  }}
                   title={`${DEVICES[d].label}${w ? ` · ${w} px` : ' · fills the panel'}`}
                 >
                   {on && <motion.span layoutId="pv-device-glow" className="pv-devices__glow" transition={snappy} />}
@@ -785,16 +862,41 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
           </motion.button>
           <motion.button
             type="button"
-            className={`icon-btn icon-btn--sm pv-tool ${rulers ? 'pv-tool--on' : ''}`}
+            className={`icon-btn icon-btn--sm pv-tool ${rulers && !sideBySide ? 'pv-tool--on' : ''}`}
             onClick={toggleRulers}
-            aria-pressed={rulers}
+            disabled={sideBySide}
+            aria-pressed={rulers && !sideBySide}
             aria-label="Rulers and guides (Shift+R)"
-            title="Rulers and guides (Shift+R)"
+            title={sideBySide ? 'Rulers and guides show on one device (turn off side by side)' : 'Rulers and guides (Shift+R)'}
             whileTap={{ scale: 0.88 }}
           >
             <Ruler size={15} />
           </motion.button>
-          <Recorder live={isLive} onError={onError} />
+          <motion.button
+            type="button"
+            className={`icon-btn icon-btn--sm pv-tool ${sideBySide ? 'pv-tool--on' : ''}`}
+            onClick={() => setSideBySide({ on: !sideBySide })}
+            disabled={(!isLive && !sideBySide) || recording}
+            aria-pressed={sideBySide}
+            aria-label="Side by side: Mobile, Tablet and Desktop"
+            title={recording ? 'Not while recording' : sideBySide ? 'Back to one device' : 'Side by side: Mobile, Tablet and Desktop'}
+            whileTap={{ scale: 0.88 }}
+          >
+            <Columns3 size={15} />
+          </motion.button>
+          <motion.button
+            type="button"
+            className={`icon-btn icon-btn--sm pv-tool ${checkOpen ? 'pv-tool--on' : ''}`}
+            onClick={() => setCheckOpen((o) => !o)}
+            disabled={!isLive && !checkOpen}
+            aria-pressed={checkOpen}
+            aria-label="Check accessibility and performance"
+            title="Check accessibility and performance"
+            whileTap={{ scale: 0.88 }}
+          >
+            <ClipboardCheck size={15} />
+          </motion.button>
+          <Recorder live={isLive && !sideBySide} onError={onError} />
           <AnimatePresence>{isLive && pageState?.loading && <motion.i key="load" className="pv-loading" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />}</AnimatePresence>
           <AnimatePresence>
             {addrError && (
@@ -830,8 +932,9 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
 
         {/* The stage: rulers, frame, the page area the webview sits on, guides. */}
         <div ref={stageRef} className={`pv-stage ${morphing ? 'pv-stage--morph' : ''} ${pickOn ? 'pv-stage--picking' : ''} ${recording ? 'pv-stage--rec' : ''}`}>
-          {rulers && showPage && <Rulers stageW={stage.w} stageH={stage.h} page={page} onRulerDown={guideDrag.fromRuler} />}
-          {showPage && <DeviceFrame device={preview.device} page={page} />}
+          {rulers && showPage && !sideBySide && <Rulers stageW={stage.w} stageH={stage.h} page={page} onRulerDown={guideDrag.fromRuler} />}
+          {showPage && !sideBySide && <DeviceFrame device={preview.device} page={page} />}
+          {showPage && sideBySide && <SideBySide layout={sbsLayout} live={isLive} visible={visibleNow} handle={sbsHandle} onError={onError} />}
 
           <div
             ref={pageRef}
@@ -848,7 +951,7 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
             )}
           </div>
 
-          {rulers && showPage && (
+          {rulers && showPage && !sideBySide && (
             <Guides page={page} stageW={stage.w} stageH={stage.h} guides={guides} drag={guideDrag.drag} onGuideDown={guideDrag.fromGuide} />
           )}
 
@@ -880,6 +983,8 @@ export function PreviewPanel({ preview, chatKey, workspace, onChange, onClose, o
             )}
           </AnimatePresence>
         </div>
+
+        <AnimatePresence>{checkOpen && <AuditPanel key="check" live={isLive} onClose={() => setCheckOpen(false)} />}</AnimatePresence>
       </motion.div>
     </motion.aside>
   )

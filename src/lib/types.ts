@@ -19,6 +19,10 @@ export interface Msg {
   stats?: Stats
   thinkMs?: number
   error?: string
+  /** The server's own words when `error` rewords them (local servers), shown under "Details". */
+  errorDetail?: string
+  /** What went wrong (`not_loaded`, `context_full`…), for the error card's fix button. */
+  errorCode?: string
   stopped?: boolean
   /** Older messages left out of the request to fit the model's token limit. */
   trimmed?: number
@@ -36,7 +40,17 @@ export interface Msg {
   picks?: Pick[]
   /** User messages: a screen recording of the preview (docs/CONTRACT-recording.md §3). */
   recording?: Recording
+  /** Assistant replies that changed files: their undo point (docs/CONTRACT-changes.md §3). */
+  checkpoint?: Checkpoint
   createdAt: number
+}
+
+/** One reply's undo point: the id Rust keeps it under and the files it changed (as Rust names them). */
+export interface Checkpoint {
+  id: string
+  files: string[]
+  /** Undone and not redone yet. */
+  undone?: boolean
 }
 
 /** A piece of a recording's transcript; times in seconds from the clip's start. */
@@ -70,6 +84,8 @@ export interface Recording {
   frameHeight?: number
   /** When each overview frame was taken (ms), in the order of `overview`. */
   overviewMs?: number[]
+  /** The user's guides (viewport CSS px) when it was recorded; drawn on the frames with the rulers. */
+  guides?: { axis: 'h' | 'v'; pos: number }[]
   /** Captions. */
   segments?: RecordingSegment[]
   /** Markers on the player's timeline. */
@@ -106,6 +122,8 @@ export interface Pick {
   mime?: string
   width?: number
   height?: number
+  /** The rulers' numbers on the crop, in words (`rulerNote`). */
+  rulers?: string
 }
 
 /** A file sent with a message (docs/CONTRACT-attachments.md §5). `id` names the file Rust keeps. */
@@ -176,6 +194,10 @@ export interface ModelInfo {
   id: string
   provider: string
   owner: string
+  /**
+   * Context window in tokens, when the provider says it (Groq, Claude, Unsloth's list, LM Studio's
+   * own API). A local model's live window comes from `modelContext` (see `lib/context.ts`).
+   */
   context?: number
   /** True when the model can see images; false or absent means unknown or no. */
   vision?: boolean

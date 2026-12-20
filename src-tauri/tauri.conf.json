@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Altair",
   "mainBinaryName": "Altair",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "identifier": "app.harness.chat",
   "build": {
     "frontendDist": "../dist",

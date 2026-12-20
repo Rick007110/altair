@@ -9,6 +9,8 @@ import type { FilePreview } from './api'
 export type Approval =
   | { kind: 'file'; tool: string; preview: FilePreview }
   | { kind: 'command'; tool: string; command: string; cwd: string; background: boolean }
+  /** An MCP tool (docs/CONTRACT-mcp.md): `tool` is the model's name, `args` pretty JSON. */
+  | { kind: 'mcp'; tool: string; serverId: string; server: string; toolTitle: string; args: string; readOnly: boolean }
 
 /** `chat`: allow this tool for the rest of the chat (file changes only). */
 export type Decision = 'once' | 'chat' | 'deny'

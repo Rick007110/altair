@@ -37,17 +37,25 @@ export type ApiMessage =
 export const IS_APP = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  constructor(
+    message: string,
+    public status: number,
+    /** The server's own words, when `message` rewords them (local servers' known errors). */
+    public detail?: string,
+    /** What went wrong (`not_running`, `not_loaded`, `model_missing`, `context_full`, `out_of_memory`). */
+    public code?: string,
+  ) {
     super(message)
   }
 }
 
-/** Calls a Rust command and turns its { message, status } error into an ApiError. */
-async function call<T>(cmd: string, args?: Record<string, unknown> | Uint8Array, headers?: Record<string, string>): Promise<T> {
+/** Calls a Rust command and turns its { message, status, detail?, code? } error into an ApiError. */
+export async function call<T>(cmd: string, args?: Record<string, unknown> | Uint8Array, headers?: Record<string, string>): Promise<T> {
   try {
     return await invoke<T>(cmd, args, headers ? { headers } : undefined)
   } catch (e: any) {
-    if (e && typeof e === 'object' && 'message' in e) throw new ApiError(e.message, e.status ?? 500)
+    if (e && typeof e === 'object' && 'message' in e)
+      throw new ApiError(e.message, e.status ?? 500, typeof e.detail === 'string' ? e.detail : undefined, typeof e.code === 'string' ? e.code : undefined)
     throw new ApiError(String(e), 500)
   }
 }
@@ -253,6 +261,36 @@ export async function fetchUrl(url: string, signal?: AbortSignal): Promise<Fetch
   })
 }
 
+/** One web search result (`web_search`). */
+export interface SearchResult {
+  title: string
+  url: string
+  snippet: string
+}
+
+/** Searches the web through the backend: Brave with a key set, DuckDuckGo otherwise. */
+export async function webSearch(query: string, count: number | undefined, signal?: AbortSignal) {
+  return new Promise<{ results: SearchResult[]; source: 'duckduckgo' | 'brave' }>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    call<{ results: SearchResult[]; source: 'duckduckgo' | 'brave' }>('web_search', { query, count })
+      .then(resolve, reject)
+      .finally(() => signal?.removeEventListener('abort', onAbort))
+  })
+}
+
+/** Whether a Brave Search API key is stored (the key itself stays in Rust). */
+export const searchKeyStatus = () => call<boolean>('search_key_status')
+/** Checks the key with Brave, then stores it in Windows Credential Manager. */
+export const setSearchKey = (key: string) => call<void>('set_search_key', { key })
+export const clearSearchKey = () => call<void>('clear_search_key')
+
+/** The context window a local model runs with right now, when its server says it (null otherwise). */
+export const modelContext = (model: string) => call<number | null>('model_context', { model })
+/** Asks LM Studio or Ollama to load a model (the error card's fix button). */
+export const loadLocalModel = (model: string) => call<void>('load_local_model', { model })
+
 /** Rust sends events over a Tauri channel. */
 async function streamViaApp(
   model: string,
@@ -334,12 +372,14 @@ export interface Written {
   path: string
   bytes: number
   created: boolean
+  /** With a checkpoint: false when the file's earlier state couldn't be kept for undo (too large, too many files). */
+  snapshot?: boolean
 }
 export type EditArgs = { path: string; oldText: string; newText: string; replaceAll?: boolean }
 export const previewWrite = (root: string, a: { path: string; content: string }) => call<FilePreview>('preview_write', { root, ...a })
 export const previewEdit = (root: string, a: EditArgs) => call<FilePreview>('preview_edit', { root, ...a })
-export const applyWrite = (root: string, a: { path: string; content: string; hash: string | null }) => call<Written>('apply_write', { root, ...a })
-export const applyEdit = (root: string, a: EditArgs & { hash: string | null }) => call<Written>('apply_edit', { root, ...a })
+export const applyWrite = (root: string, a: { path: string; content: string; hash: string | null; checkpoint?: string }) => call<Written>('apply_write', { root, ...a })
+export const applyEdit = (root: string, a: EditArgs & { hash: string | null; checkpoint?: string }) => call<Written>('apply_edit', { root, ...a })
 
 export type CmdEvent = { type: 'out'; text: string } | { type: 'exit'; code: number | null }
 export interface CmdResult {
@@ -420,7 +460,7 @@ export interface PickedElement {
   html: string
   styles: Record<string, string>
   /** Null when the crop couldn't be taken. */
-  screenshot: { mime: string; data: string } | null
+  screenshot: PreviewShot | null
 }
 
 export interface PreviewShot {
@@ -428,6 +468,10 @@ export interface PreviewShot {
   data: string
   width: number
   height: number
+  /** What the picture shows, in viewport CSS px (the rulers' and preview_inspect's coordinates). */
+  area?: PreviewRect
+  /** The viewport: its scroll position (x, y) and CSS size. */
+  viewport?: PreviewRect
 }
 
 export interface PreviewInspect {
@@ -460,6 +504,17 @@ export const previewInspect = (selector: string) => call<PreviewInspect>('previe
 export const previewConsole = (since?: number) => call<{ entries: ConsoleEntry[]; cursor: number }>('preview_console', { since })
 export const previewPick = (on: boolean) => call<void>('preview_pick', { on })
 export const previewState = () => call<PreviewPageState>('preview_state')
+/** A ruler guide drawn over the page: `h` a horizontal line at viewport y = pos, `v` a vertical one at x = pos (page CSS px). */
+export interface PreviewGuide {
+  axis: 'h' | 'v'
+  pos: number
+  /** Being dragged. */
+  live?: boolean
+  /** Dragged over its ruler: letting go removes it. */
+  removing?: boolean
+}
+/** Draws the guides inside the page, over it (kept for later documents until the preview closes). */
+export const previewGuides = (a: { guides: PreviewGuide[]; visible: boolean }) => call<void>('preview_guides', a)
 /** The workspace's dev server command, from package.json and the lockfile; null when there is none. */
 export const findDevCommand = (root: string) => call<{ command: string; script: string } | null>('find_dev_command', { root })
 /** Serves a plain site (no dev script) from the workspace: `dir` inside it, or the first of the root, public/, site/, dist/, src/ with an index.html. */

@@ -133,23 +133,105 @@
   let labelEl = null;
   let cursorStyle = null;
   let current = null;
+  let guidesEl = null;
+  // The ruler guides: { list: [{ axis: 'h'|'v', pos, live, removing }], visible, zoom }.
+  let guideState = { list: [], visible: false, zoom: 1 };
+  // Captures in progress (screenshots, pick crops): the overlay is hidden while any runs.
+  let holds = 0;
 
   const ensureOverlay = () => {
     if (host && host.isConnected) return;
     const parent = document.documentElement;
     if (!parent) return;
+    if (host) {
+      // The page removed it (re-rendered <html>, say): put the same one back.
+      parent.appendChild(host);
+      return;
+    }
     host = document.createElement('altair-overlay');
     host.style.cssText =
       'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
     const root = host.attachShadow({ mode: 'closed' });
+    // Guides: one screen pixel thick whatever the zoom (--z is the WebView2 zoom factor).
     root.innerHTML =
       '<style>' +
       '.b{position:fixed;box-sizing:border-box;border:2px solid #5b8cff;background:rgba(91,140,255,.14);border-radius:3px;pointer-events:none;display:none}' +
       '.l{position:fixed;font:600 11px/18px system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;background:#3f6fe8;padding:0 6px;border-radius:4px;white-space:nowrap;pointer-events:none;display:none;box-shadow:0 2px 8px rgba(0,0,0,.25)}' +
-      '</style><div class="b"></div><div class="l"></div>';
+      '.g{--z:1;position:fixed;inset:0;pointer-events:none;overflow:visible}' +
+      '.g i{position:fixed;display:block;background:#ff4fb4;opacity:.85;box-shadow:0 0 calc(6px / var(--z)) rgba(255,79,180,.6)}' +
+      '.g .h{left:0;right:0;height:calc(1px / var(--z))}' +
+      '.g .v{top:0;bottom:0;width:calc(1px / var(--z))}' +
+      '.g .live{opacity:1;box-shadow:0 0 calc(10px / var(--z)) rgba(255,79,180,.9)}' +
+      '.g .rm{background:#8b93a7;box-shadow:none;opacity:.6}' +
+      '.g b{position:fixed;display:block;font:600 calc(10.5px / var(--z))/1.45 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#fff;background:#c2338a;' +
+      'padding:calc(1px / var(--z)) calc(5px / var(--z));border-radius:calc(5px / var(--z));white-space:nowrap;opacity:.82;box-shadow:0 calc(4px / var(--z)) calc(12px / var(--z)) calc(-5px / var(--z)) rgba(0,0,0,.7)}' +
+      '.g b.live{opacity:1}' +
+      '.g b.rm{background:rgba(40,46,64,.95);opacity:1}' +
+      '</style><div class="b"></div><div class="l"></div><div class="g"></div>';
     boxEl = root.querySelector('.b');
     labelEl = root.querySelector('.l');
+    guidesEl = root.querySelector('.g');
+    host.style.visibility = holds ? 'hidden' : '';
     parent.appendChild(host);
+  };
+
+  // Keeps the overlay in the page while guides show (some pages replace what's in <html>).
+  let keeper = null;
+  const keepOverlay = (on) => {
+    if (on && !keeper && document.documentElement) {
+      keeper = new MutationObserver(() => {
+        if (host && !host.isConnected) ensureOverlay();
+      });
+      keeper.observe(document.documentElement, { childList: true });
+    } else if (!on && keeper) {
+      keeper.disconnect();
+      keeper = null;
+    }
+  };
+
+  const renderGuides = () => {
+    const { list, visible, zoom } = guideState;
+    // Never drawn into a recording.
+    const show = visible && list.length > 0 && !rec;
+    if (!show && !guidesEl) return;
+    ensureOverlay();
+    if (!guidesEl) return;
+    keepOverlay(show);
+    guidesEl.textContent = '';
+    if (!show) return;
+    guidesEl.style.setProperty('--z', String(zoom));
+    const z = zoom;
+    for (const g of list) {
+      const flag = g.removing ? 'rm' : g.live ? 'live' : '';
+      const line = document.createElement('i');
+      line.className = `${g.axis} ${flag}`;
+      const label = document.createElement('b');
+      label.className = flag;
+      label.textContent = g.removing ? 'Remove' : `${g.axis === 'h' ? 'y' : 'x'} ${Math.round(g.pos)}`;
+      if (g.axis === 'h') {
+        line.style.top = g.pos + 'px';
+        label.style.left = 6 / z + 'px';
+        label.style.top = Math.max(2 / z, g.pos - 20 / z) + 'px';
+      } else {
+        line.style.left = g.pos + 'px';
+        label.style.top = 6 / z + 'px';
+        label.style.left = g.pos + 5 / z + 'px';
+      }
+      guidesEl.append(line, label);
+    }
+  };
+
+  // Hides the whole overlay for a capture; resolves once the page has painted without it.
+  const hold = (on) => {
+    holds = Math.max(0, holds + (on ? 1 : -1));
+    if (host) host.style.visibility = holds ? 'hidden' : '';
+    if (!on) return true;
+    return new Promise((resolve) => {
+      const done = () => resolve(true);
+      // rAF doesn't run while the webview is hidden: don't wait for it then.
+      const t = setTimeout(done, 120);
+      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(t), done())));
+    });
   };
 
   const hideOverlay = () => {
@@ -221,7 +303,7 @@
   window.addEventListener(
     'scroll',
     () => {
-      if (picking && current) highlight(current);
+      if ((picking || flashing) && current) highlight(current);
     },
     true,
   );
@@ -555,6 +637,13 @@
 
   // `trace(startedAt)` turns tracing on (again, in a new document), `trace(0)` off.
   const trace = (start) => {
+    try {
+      return traceNow(start);
+    } finally {
+      renderGuides();
+    }
+  };
+  const traceNow = (start) => {
     if (!start) return stopTrace();
     if (rec && rec.start === start) return viewport();
     stopTrace();
@@ -576,6 +665,118 @@
     };
     rec.observers = observe();
     return viewport();
+  };
+
+  /* ------------------------------------------ show (a check's element) --- */
+  // `flash(selector)`: scrolls an element into view and outlines it for a moment (the pick
+  // highlight), for the "Show" buttons of the preview's quality checks.
+
+  let flashing = null;
+  let flashTimer = 0;
+  const flash = (selector) => {
+    const f = find(selector);
+    if (f.error) return f;
+    const el = f.el;
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return { error: 'hidden', desc: describe(el) };
+    flashing = el;
+    highlight(el);
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashing = null;
+      if (!picking) {
+        current = null;
+        hideOverlay();
+      }
+    }, 2600);
+    return { desc: describe(el), count: f.count };
+  };
+
+  /* ------------------------------------------------ side-by-side scroll --- */
+  // With `follow(true)` the page reports where it is scrolled to (once a frame, and only while
+  // the user scrolls it: wheel, keys, touch, a pressed pointer), so the other devices shown side
+  // by side can follow with `syncTo`. Where: the element under a point near the top, how far
+  // into it that point is, and the scrolled fraction of the page as a fallback.
+
+  let follow = false;
+  let leadUntil = 0;
+  let pressed = false;
+  let syncFrame = 0;
+  const LEAD_MS = 900;
+  const lead = (e) => {
+    if (e.isTrusted) leadUntil = performance.now() + LEAD_MS;
+  };
+  for (const type of ['wheel', 'keydown', 'touchstart', 'touchmove']) {
+    window.addEventListener(type, lead, { capture: true, passive: true });
+  }
+  for (const type of ['pointerdown', 'mousedown']) {
+    window.addEventListener(type, (e) => e.isTrusted && ((pressed = true), lead(e)), { capture: true, passive: true });
+  }
+  for (const type of ['pointerup', 'mouseup', 'pointercancel']) {
+    window.addEventListener(type, (e) => e.isTrusted && ((pressed = false), lead(e)), { capture: true, passive: true });
+  }
+
+  const pinned = (el) => {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const p = getComputedStyle(n).position;
+      if (p === 'fixed' || p === 'sticky') return true;
+    }
+    return false;
+  };
+
+  const scrollMax = () => {
+    const d = document.scrollingElement || document.documentElement;
+    return Math.max(0, (d ? d.scrollHeight : 0) - innerHeight);
+  };
+
+  const anchor = () => {
+    const max = scrollMax();
+    const out = { fy: max > 0 ? Math.min(1, Math.max(0, scrollY / max)) : 0 };
+    for (const at of [0.08, 0.3, 0.55]) {
+      const y = innerHeight * at;
+      let el = document.elementFromPoint(innerWidth / 2, y);
+      if (!el || el === host || el === document.documentElement || el === document.body || pinned(el)) continue;
+      while (el.parentElement && el.parentElement !== document.body && el.getBoundingClientRect().height < 24) el = el.parentElement;
+      const r = el.getBoundingClientRect();
+      if (r.height < 1) continue;
+      const selector = selectorOf(el);
+      if (selector) return { ...out, selector, progress: (y - r.top) / r.height, at };
+    }
+    return out;
+  };
+
+  window.addEventListener(
+    'scroll',
+    (e) => {
+      if (!follow || syncFrame || e.target !== document) return;
+      if (!pressed && performance.now() > leadUntil) return;
+      syncFrame = requestAnimationFrame(() => {
+        syncFrame = 0;
+        try {
+          report({ type: 'sync', ...anchor() });
+        } catch {}
+      });
+    },
+    { capture: true, passive: true },
+  );
+
+  const syncTo = (s) => {
+    const max = scrollMax();
+    const fy = Number(s && s.fy) || 0;
+    let y = fy * max;
+    if (fy <= 0.0005) y = 0;
+    else if (fy >= 0.9995) y = max;
+    else if (s && typeof s.selector === 'string' && s.selector) {
+      try {
+        const el = document.querySelector(s.selector);
+        const r = el && el.getBoundingClientRect();
+        if (r && r.height > 0) y = r.top + scrollY + (Number(s.progress) || 0) * r.height - (Number(s.at) || 0) * innerHeight;
+      } catch {}
+    }
+    leadUntil = 0;
+    window.scrollTo({ top: Math.max(0, Math.min(max, y)), left: scrollX, behavior: 'instant' });
+    return round(scrollY);
   };
 
   /* ---------------------------------------------------------------- api --- */
@@ -661,7 +862,41 @@
       return { scrollX: round(scrollX), scrollY: round(scrollY) };
     },
     pick: setPicking,
+    flash,
+    follow(on) {
+      follow = !!on;
+      return follow;
+    },
+    syncTo,
+    // Phones and tablets have overlay scrollbars: the side-by-side Mobile and Tablet pages hide
+    // theirs, so a zoomed-out page isn't narrowed by a scrollbar that doesn't zoom.
+    noScrollbar(on) {
+      let el = document.getElementById('altair-no-scrollbar');
+      if (on && !el) {
+        el = document.createElement('style');
+        el.id = 'altair-no-scrollbar';
+        el.textContent = 'html{scrollbar-width:none!important}html::-webkit-scrollbar{display:none!important}';
+        (document.head || document.documentElement)?.appendChild(el);
+      } else if (!on && el) el.remove();
+      return !!on;
+    },
+    // For the quality checks (`audit.js`), which run in this world after this script.
+    selectorOf,
+    nameOf,
+    describe,
     trace,
+    guides(state) {
+      const list = Array.isArray(state && state.list) ? state.list : [];
+      const zoom = Number(state && state.zoom);
+      guideState = {
+        list: list.filter((g) => (g.axis === 'h' || g.axis === 'v') && Number.isFinite(g.pos)),
+        visible: !!(state && state.visible),
+        zoom: zoom > 0 && Number.isFinite(zoom) ? zoom : 1,
+      };
+      renderGuides();
+      return guideState.list.length;
+    },
+    hold,
   };
 
   Object.defineProperty(window, '__altair', { value: api });
