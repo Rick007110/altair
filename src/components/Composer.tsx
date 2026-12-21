@@ -5,8 +5,12 @@ import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUp, Paperclip, Square } from 'lucide-react'
 import { dictationSupported, useDictation } from '../lib/dictation'
 import { MicButton, VoiceWave } from './Voice'
+import { PromptsButton } from './Prompts'
+import { matchPrompts, nextBlank, usePrompts, type SavedPrompt } from '../lib/prompts'
+import { stopSpeaking } from '../lib/speech'
 import { ComposerAttachments, DropOverlay, type PendingAttachment } from './Attachments'
-import { MAX_ATTACHMENTS, MAX_TEXT_BYTES, formatBytes, kindOf, prepareImage, readTextFile, removeAttachments, storeAttachment } from '../lib/attachments'
+import { keepPdf, readPdf } from '../lib/pdf'
+import { MAX_ATTACHMENTS, MAX_PDF_BYTES, MAX_TEXT_BYTES, formatBytes, kindOf, prepareImage, readTextFile, removeAttachments, storeAttachment } from '../lib/attachments'
 import { uid, type Attachment, type Pick, type Recording } from '../lib/types'
 import { picksSettled, removePick, takePicks, usePendingPicks } from '../lib/picks'
 import { ComposerPicks } from './canvas/Picks'
@@ -100,6 +104,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   const slash = /^\/([^\s]*)$/.exec(text)
   const menuOpen = !!slash && menuDismissed !== text && !disabled
   const menuItems = slash ? matchSkills(skills, slash[1]).slice(0, 8) : []
+  // Saved prompts sit under the skills in the same menu; picking one fills the box.
+  const prompts = usePrompts()
+  const menuPrompts = slash ? matchPrompts(prompts, slash[1]).slice(0, 8) : []
+  const menuCount = menuItems.length + menuPrompts.length
+  /** A prompt was just filled in: Tab goes to its next {blank}. */
+  const filling = useRef(false)
   const [burst, setBurst] = useState(0)
   const [chunks, setChunks] = useState<Chunk[]>([])
   const area = useRef<HTMLTextAreaElement>(null)
@@ -215,6 +225,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     const recording = takeClip()
     if (!body && !files.length && !picked.length && !recording) return
     onSend(body, pickedRef.current?.name, files.length ? files : undefined, picked.length ? picked : undefined, recording)
+    filling.current = false
     setPicked(null)
     setText('')
     setChunks([])
@@ -318,6 +329,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     else if (dict.state === 'idle') {
       if (dictationBlocked) return onError(dictationBlocked)
       sendWhenDone.current = false
+      // Otherwise the microphone hears the reply being read.
+      stopSpeaking()
       dict.start()
     }
   }, [dict, dictationBlocked, onError])
@@ -342,9 +355,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     area.current?.focus()
   }
 
+  const pickPrompt = (p: SavedPrompt) => {
+    // From the "/" menu the box only holds the search; otherwise what's typed stays, above it.
+    const before = slash ? '' : textRef.current.trimEnd()
+    const start = before ? before.length + 2 : 0
+    const next = before ? `${before}\n\n${p.text}` : p.text
+    const blank = /\{[^{}\n]{1,60}\}/.test(p.text) ? nextBlank(next, start) : null
+    filling.current = Boolean(blank)
+    setChunks([])
+    setText(next)
+    setMenuActive(0)
+    setMenuDismissed(next)
+    requestAnimationFrame(() => {
+      area.current?.focus()
+      area.current?.setSelectionRange(blank?.[0] ?? next.length, blank?.[1] ?? next.length)
+    })
+  }
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menuOpen) {
-      const n = menuItems.length
+      const n = menuCount
       if (e.key === 'ArrowDown' && n) {
         e.preventDefault()
         setMenuActive((i) => (i + 1) % n)
@@ -357,13 +387,24 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       }
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && n) {
         e.preventDefault()
-        pickSkill(menuItems[Math.min(menuActive, n - 1)])
+        const i = Math.min(menuActive, n - 1)
+        if (i < menuItems.length) pickSkill(menuItems[i])
+        else pickPrompt(menuPrompts[i - menuItems.length])
         return
       }
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
         setMenuDismissed(text)
+        return
+      }
+    }
+    if (e.key === 'Tab' && !e.shiftKey && filling.current) {
+      const blank = nextBlank(text, e.currentTarget.selectionEnd)
+      filling.current = Boolean(blank)
+      if (blank) {
+        e.preventDefault()
+        e.currentTarget.setSelectionRange(blank[0], blank[1])
         return
       }
     }
@@ -384,14 +425,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       ? '' // the "hearing you" bars take this spot
       : dict.state === 'listening'
         ? 'Listening… just start talking'
-      : 'Ask anything, or type / to use a skill…'
+      : 'Ask anything, or type / for skills and prompts…'
 
   return (
     <div className="composer-wrap">
       <SkillMenu
         open={menuOpen}
         items={menuItems}
-        active={Math.min(menuActive, Math.max(0, menuItems.length - 1))}
+        prompts={menuPrompts}
+        onPickPrompt={pickPrompt}
+        active={Math.min(menuActive, Math.max(0, menuCount - 1))}
         hasSkills={skills.length > 0}
         onPick={pickSkill}
         onHover={setMenuActive}
@@ -525,8 +568,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
               className="clip"
               onClick={() => fileInput.current?.click()}
               disabled={att.items.length >= MAX_ATTACHMENTS}
-              aria-label="Attach images or text files"
-              title={att.items.length >= MAX_ATTACHMENTS ? `At most ${MAX_ATTACHMENTS} files per message` : 'Attach images or text files (or paste, or drop them anywhere)'}
+              aria-label="Attach images, PDFs or text files"
+              title={att.items.length >= MAX_ATTACHMENTS ? `At most ${MAX_ATTACHMENTS} files per message` : 'Attach images, PDFs or text files (or paste, or drop them anywhere)'}
               whileHover={{ rotate: -18 }}
               whileTap={{ scale: 0.88 }}
               transition={{ type: 'spring', stiffness: 500, damping: 18 }}
@@ -547,6 +590,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
                 )}
               </AnimatePresence>
             </motion.button>
+            <PromptsButton text={text} onPick={pickPrompt} disabled={disabled} />
             {CAN_DICTATE && <MicButton state={dict.state} onClick={toggleDictation} disabled={disabled || Boolean(dictationBlocked)} blockedReason={dictationBlocked} />}
             <div className="send-slot">
               {/* little particle burst on send */}
@@ -670,18 +714,20 @@ function useAttachments(onError: (message: string) => void) {
       const room = MAX_ATTACHMENTS - itemsRef.current.length
       if (room <= 0) return onError(`A message can carry at most ${MAX_ATTACHMENTS} files.`)
       const refused: string[] = []
-      const accepted: { file: File; kind: 'image' | 'text'; name: string }[] = []
+      const accepted: { file: File; kind: Attachment['kind']; name: string }[] = []
       files.forEach((file, i) => {
         const kind = kindOf(file)
         if (!kind) return refused.push(file.name || 'That file')
         // Too big to send: refused straight away, without a chip.
         if (kind === 'text' && file.size > MAX_TEXT_BYTES)
           return onError(`${file.name} is ${formatBytes(file.size)}; text files can be at most ${formatBytes(MAX_TEXT_BYTES)}.`)
+        if (kind === 'pdf' && file.size > MAX_PDF_BYTES)
+          return onError(`${file.name} is ${formatBytes(file.size)}; a PDF can be at most ${formatBytes(MAX_PDF_BYTES)}. Split it, or save a smaller copy.`)
         accepted.push({ file, kind, name: pasted ? pastedName(file, i) : file.name })
       })
       if (refused.length) {
         const names = refused.length > 3 ? `${refused.slice(0, 3).join(', ')} and ${refused.length - 3} more` : refused.join(', ')
-        onError(`${names}: only images and text files can be attached for now.`)
+        onError(`${names}: only images, PDFs and text files can be attached.`)
       }
       if (accepted.length > room) onError(`A message can carry at most ${MAX_ATTACHMENTS} files; ${accepted.length - room} left out.`)
 
@@ -709,6 +755,15 @@ function useAttachments(onError: (message: string) => void) {
               const bytes = new Uint8Array(await img.blob.arrayBuffer())
               const r = await storeAttachment(bytes, img.mime, item.name)
               saved = { id: r.id, mime: r.mime || img.mime, size: r.size || bytes.length, width: img.width, height: img.height }
+            } else if (item.kind === 'pdf') {
+              // Read first: a locked or broken PDF is refused before anything is saved.
+              const bytes = new Uint8Array(await file.arrayBuffer())
+              const pdf = await readPdf(bytes)
+              const r = await storeAttachment(bytes, 'application/pdf', item.name)
+              keepPdf(r.id, pdf)
+              const scans = pdf.pages.filter((p) => p.picture).length
+              const chars = pdf.pages.reduce((n, p) => n + p.text.length, 0)
+              saved = { id: r.id, mime: 'application/pdf', size: r.size || bytes.length, pages: pdf.total, chars, ...(scans ? { scans } : {}) }
             } else {
               const content = await readTextFile(file)
               const bytes = new TextEncoder().encode(content)
@@ -761,6 +816,7 @@ function useAttachments(onError: (message: string) => void) {
       mime: a.mime,
       size: a.size,
       ...(a.width && a.height ? { width: a.width, height: a.height } : {}),
+      ...(a.kind === 'pdf' ? { pages: a.pages, chars: a.chars, ...(a.scans ? { scans: a.scans } : {}) } : {}),
     }))
   }, [])
 

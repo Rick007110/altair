@@ -15,6 +15,8 @@ import { MessageAttachments } from './Attachments'
 import { MessagePicks } from './canvas/Picks'
 import { RecordingPlayer } from './canvas/RecordingPlayer'
 import { ErrorExtras } from './ErrorExtras'
+import { ReplyUsage } from './Usage'
+import { SpeakButton } from './Speak'
 import './skills/skillMenu.css'
 
 const spring = { type: 'spring', stiffness: 380, damping: 30 } as const
@@ -146,6 +148,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
               transition={{ delay: 0.1, ...spring }}
             >
               {answer && <CopyButton text={answer} />}
+              {answer && <SpeakButton id={msg.id} text={answer} />}
               {isLast && onRegenerate && (
                 <button className="icon-btn icon-btn--spin" onClick={onRegenerate} aria-label="Regenerate" title="Regenerate">
                   <RotateCcw size={15} />
@@ -167,6 +170,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
                   · {(msg.stats.ttft / 1000).toFixed(1)} s to first word
                 </span>
               )}
+              {msg.usage && <ReplyUsage usage={msg.usage} model={msg.model ?? ''} />}
               {msg.trimmed ? (
                 <span className="stat stat--muted" title="Your plan limits tokens per minute, so the oldest messages weren't sent with this one.">
                   {msg.trimmed} older {msg.trimmed === 1 ? 'message' : 'messages'} left out

@@ -359,7 +359,10 @@ pub fn retry(attempt: Attempt, body: &Value, status: u16, message: &str) -> Opti
 
 #[derive(Default)]
 pub struct StreamState {
+    /// New input tokens; the API counts the cached ones apart.
     input: Option<u64>,
+    cached: u64,
+    cache_write: u64,
     output: u64,
     stop: Option<String>,
     /// The block index of each tool call in this turn; its position is the call's `index`.
@@ -377,9 +380,22 @@ impl StreamState {
         if self.stop.as_deref() == Some("tool_use") {
             out.extend(self.native().map(|content| Event::Native { content }));
         }
-        out.push(Event::Usage { input_tokens: self.input, output_tokens: self.output, gen_ms: None, total_ms: None });
+        let some = |n: u64| (n > 0).then_some(n);
+        out.push(Event::Usage {
+            input_tokens: self.input.map(|_| self.all_input()),
+            output_tokens: self.output,
+            cached_tokens: some(self.cached),
+            cache_write_tokens: some(self.cache_write),
+            gen_ms: None,
+            total_ms: None,
+        });
         out.push(Event::Done { stop: self.stop.take() });
         out
+    }
+
+    /// All input: new, read from the cache and written to it.
+    fn all_input(&self) -> u64 {
+        self.input.unwrap_or(0) + self.cached + self.cache_write
     }
 
     /// This turn's content blocks in request shape, as the next round sends them back. Only the
@@ -415,9 +431,12 @@ pub fn on_event(event: &Sse, st: &mut StreamState) -> Vec<Event> {
     st.message.push(event);
     match event {
         Sse::MessageStart(e) => {
-            st.input = Some(tokens(e.message.usage.input_tokens));
-            st.output = tokens(e.message.usage.output_tokens);
-            vec![]
+            let usage = &e.message.usage;
+            st.input = Some(tokens(usage.input_tokens));
+            st.output = tokens(usage.output_tokens);
+            st.cached = tokens(usage.cache_read_input_tokens.unwrap_or(0));
+            st.cache_write = tokens(usage.cache_creation_input_tokens.unwrap_or(0));
+            vec![Event::Input { input_tokens: st.all_input(), cached_tokens: (st.cached > 0).then_some(st.cached) }]
         }
         Sse::ContentBlockStart(e) => match &e.content_block {
             Block::ToolUse(b) => {
@@ -446,6 +465,12 @@ pub fn on_event(event: &Sse, st: &mut StreamState) -> Vec<Event> {
                 st.output = tokens(usage.output_tokens);
                 if let Some(input) = usage.input_tokens {
                     st.input = Some(tokens(input));
+                }
+                if let Some(n) = usage.cache_read_input_tokens {
+                    st.cached = tokens(n);
+                }
+                if let Some(n) = usage.cache_creation_input_tokens {
+                    st.cache_write = tokens(n);
                 }
             }
             vec![]
@@ -770,7 +795,7 @@ mod tests {
         assert_eq!(
             json_of(&map_all(&tool_events(false))),
             concat!(
-                r#"[{"type":"reasoning","text":"Need the time."},{"type":"text","text":"Checking."},"#,
+                r#"[{"type":"input","inputTokens":50},{"type":"reasoning","text":"Need the time."},{"type":"text","text":"Checking."},"#,
                 r#"{"type":"tool_call","index":0,"id":"toolu_1","name":"get_datetime"},"#,
                 r#"{"type":"tool_call","index":0,"args":"{\"timezone\": \"Eur"},{"type":"tool_call","index":0,"args":"ope/Amsterdam\"}"},"#,
                 r#"{"type":"tool_call","index":1,"id":"toolu_2","name":"calculate"},{"type":"tool_call","index":1,"args":"{\"expression\": \"2+2\"}"},"#,
@@ -789,11 +814,25 @@ mod tests {
             _ => None,
         });
         assert_eq!(native.unwrap(), tool_native());
-        assert_eq!(json_of(&events[..1]), r#"[{"type":"tool_call","index":0,"id":"toolu_gone","name":"calculate"}]"#);
+        assert_eq!(json_of(&events[1..2]), r#"[{"type":"tool_call","index":0,"id":"toolu_gone","name":"calculate"}]"#);
         assert!(json_of(&events).contains(r#"{"type":"tool_call","index":2,"id":"toolu_2","name":"calculate"}"#));
 
         // No `native` without a tool call.
         assert!(!json_of(&map_all(&reply_events("end_turn", false))).contains("native"));
+    }
+
+    #[test]
+    fn counts_cached_input() {
+        let mut events = reply_events("end_turn", false);
+        for (key, n) in [("cache_read_input_tokens", 900), ("cache_creation_input_tokens", 100)] {
+            events[0].1["message"]["usage"][key] = json!(n);
+        }
+        let events = map_all(&events);
+        assert_eq!(json_of(&events[..1]), r#"[{"type":"input","inputTokens":1012,"cachedTokens":900}]"#);
+        assert_eq!(
+            json_of(&events[events.len() - 2..events.len() - 1]),
+            r#"[{"type":"usage","inputTokens":1012,"outputTokens":30,"cachedTokens":900,"cacheWriteTokens":100}]"#
+        );
     }
 
     #[tokio::test]
@@ -844,13 +883,13 @@ mod tests {
         assert_eq!(
             json_of(&map_all(&reply_events("end_turn", false))),
             concat!(
-                r#"[{"type":"reasoning","text":"Hmm."},{"type":"text","text":"Hi"},"#,
+                r#"[{"type":"input","inputTokens":12},{"type":"reasoning","text":"Hmm."},{"type":"text","text":"Hi"},"#,
                 r#"{"type":"usage","inputTokens":12,"outputTokens":30},{"type":"done","stop":"end_turn"}]"#
             )
         );
         let events = map_all(&reply_events("refusal", true));
         assert_eq!(
-            json_of(&events[..1]),
+            json_of(&events[1..2]),
             r#"[{"type":"notice","text":"Answered by claude-opus-5 after claude-opus-5-5 declined."}]"#
         );
         assert_eq!(json_of(&events[events.len() - 1..]), r#"[{"type":"done","stop":"refusal"}]"#);
@@ -893,7 +932,7 @@ mod tests {
         mock.push_events(events);
         let (result, events) = run(&mock_client(&mock), "claude-opus-5-5", json!({"messages": []})).await;
         result.unwrap();
-        assert_eq!(json_of(&events), r#"[{"type":"error","message":"Overloaded","status":529}]"#);
+        assert_eq!(json_of(&events), r#"[{"type":"input","inputTokens":12},{"type":"error","message":"Overloaded","status":529}]"#);
     }
 
     #[tokio::test]
@@ -964,7 +1003,7 @@ mod tests {
         assert_eq!(
             json_of(&events),
             concat!(
-                r#"[{"type":"reasoning","text":"The user greets me. "},{"type":"reasoning","text":"Reply warmly."},"#,
+                r#"[{"type":"input","inputTokens":21},{"type":"reasoning","text":"The user greets me. "},{"type":"reasoning","text":"Reply warmly."},"#,
                 r#"{"type":"text","text":"Hello"},{"type":"text","text":" there!"},"#,
                 r#"{"type":"usage","inputTokens":21,"outputTokens":42},{"type":"done","stop":"end_turn"}]"#
             )
@@ -980,7 +1019,7 @@ mod tests {
 
         // A fallback, a refusal and a mid-stream error.
         let (_, events) = run(&good, "claude-fallback-test", body("Hi")).await;
-        assert_eq!(json_of(&events[..1]), r#"[{"type":"notice","text":"Answered by claude-opus-5 after claude-fallback-test declined."}]"#);
+        assert_eq!(json_of(&events[1..2]), r#"[{"type":"notice","text":"Answered by claude-opus-5 after claude-fallback-test declined."}]"#);
         assert!(last().await["body"].get("fallbacks").is_none());
         let (_, events) = run(&good, "claude-refuse-test", body("Hi")).await;
         assert_eq!(json_of(&events[events.len() - 1..]), r#"[{"type":"done","stop":"refusal"}]"#);
@@ -991,7 +1030,7 @@ mod tests {
         // An old model: without thinking and effort, then with the small cap.
         let (result, events) = run(&good, "claude-old-test", body("Hi")).await;
         result.unwrap();
-        assert_eq!(json_of(&events[..2]), r#"[{"type":"text","text":"Old but "},{"type":"text","text":"gold."}]"#);
+        assert_eq!(json_of(&events[1..3]), r#"[{"type":"text","text":"Old but "},{"type":"text","text":"gold."}]"#);
         let sent = last().await;
         assert_eq!(sent["body"]["max_tokens"], SMALL_MAX_TOKENS);
         assert!(sent["body"].get("thinking").is_none() && sent["body"].get("output_config").is_none());
@@ -1008,7 +1047,7 @@ mod tests {
         let sent = last().await;
         assert_eq!(sent["body"]["tools"][0]["eager_input_streaming"], true);
         assert_eq!(
-            json_of(&events[1..6]),
+            json_of(&events[2..7]),
             concat!(
                 r#"[{"type":"text","text":"Let me check the time."},{"type":"tool_call","index":0,"id":"toolu_fake1","name":"get_datetime"},"#,
                 r#"{"type":"tool_call","index":0,"args":"{\"time"},{"type":"tool_call","index":0,"args":"zone\": \"Europe/"},"#,

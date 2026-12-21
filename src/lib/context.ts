@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { modelContext, splitThink, type ApiMessage, type ToolDef } from './api'
-import { estimateMessages, imageTokensFor } from './budget'
+import { estimateMessages, imageTokensFor, knownLimit } from './budget'
+import { pdfRoom, pdfTokens, type PdfRoom } from './pdf'
 import { providerMeta, providerOf, splitModelId } from './providers'
 import type { ModelInfo, Msg } from './types'
 
@@ -33,6 +34,10 @@ export function cloudContextLimit(modelId: string): number | undefined {
   const name = model.toLowerCase()
   return CLOUD_LIMITS.find((l) => l.provider === provider && l.test.test(name))?.tokens
 }
+
+/** How much of a PDF a model takes: by its window, or its plan's tokens per minute when that's less. */
+export const pdfRoomFor = (model: string, info?: ModelInfo, liveTokens = live.get(model)) =>
+  pdfRoom(info?.vision === true, Math.min(knownLimit(model) ?? Infinity, contextLimit(model, info, liveTokens) ?? Infinity))
 
 /** Live windows of local models, as their servers last said them (by `provider:model`). */
 const live = new Map<string, number>()
@@ -73,7 +78,7 @@ export function contextLimit(model: string, info?: ModelInfo, liveTokens?: numbe
 }
 
 /** A chat's messages roughly as they go to the model (text, tool calls and results). */
-function asApi(messages: Msg[]): { api: ApiMessage[]; extra: number } {
+function asApi(messages: Msg[], room: PdfRoom): { api: ApiMessage[]; extra: number } {
   const api: ApiMessage[] = []
   // Tokens the messages' text doesn't show: images, attached text files, picks, recordings.
   let extra = 0
@@ -92,16 +97,16 @@ function asApi(messages: Msg[]): { api: ApiMessage[]; extra: number } {
       continue
     }
     api.push({ role: 'user', content: m.content || m.recording?.transcript || '' })
-    for (const a of m.attachments ?? []) extra += a.kind === 'image' ? imageTokensFor(a.width, a.height) : Math.ceil(a.size / 3)
+    for (const a of m.attachments ?? []) extra += a.kind === 'image' ? imageTokensFor(a.width, a.height) : a.kind === 'pdf' ? pdfTokens(a, m.attachments!, room) : Math.ceil(a.size / 3)
     for (const p of m.picks ?? []) extra += Math.ceil((p.html.length + JSON.stringify(p.styles).length) / 3) + (p.attachmentId ? imageTokensFor(p.width, p.height) : 0)
     if (m.recording) extra += Math.ceil((m.recording.summary?.length ?? 0) / 3) + m.recording.overview.length * imageTokensFor(m.recording.frameWidth, m.recording.frameHeight)
   }
   return { api, extra }
 }
 
-/** Rough tokens of a chat with its system text and tool definitions. */
-export function estimateChat(messages: Msg[], system: string[], tools?: ToolDef[]): number {
-  const { api, extra } = asApi(messages)
+/** Rough tokens of a chat with its system text and tool definitions. `room`: how much of a PDF the model takes. */
+export function estimateChat(messages: Msg[], system: string[], tools?: ToolDef[], room = pdfRoom(false)): number {
+  const { api, extra } = asApi(messages, room)
   const sys: ApiMessage[] = system.filter((s) => s.trim()).map((content) => ({ role: 'system', content }))
   return estimateMessages([...sys, ...api], tools) + extra
 }

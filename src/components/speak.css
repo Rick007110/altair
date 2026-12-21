@@ -1,0 +1,50 @@
+/* Reading aloud: the button on a reply, and its settings. */
+.icon-btn.speak--on {
+  color: var(--a1);
+  background: rgba(var(--ink), 0.07);
+}
+
+.speak__problem {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.speak__hint {
+  margin: 12px 0 0;
+}
+
+.voice-select {
+  max-width: 230px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-2);
+  background: var(--surface-solid);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.voice-select option {
+  background: var(--surface-solid);
+  color: var(--text);
+}
+
+.speed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 200px;
+}
+
+.speed .range {
+  flex: 1;
+  min-width: 0;
+}
+
+.speed__num {
+  width: 34px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-2);
+}

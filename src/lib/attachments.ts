@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, deleteAttachments, readAttachment, saveAttachment, type ImageMime, type Part } from './api'
 import { noteImageSize } from './budget'
+import { pdfParts, pdfRoom, type PdfRoom } from './pdf'
 import type { Attachment, Msg } from './types'
 
 /*
@@ -12,6 +13,8 @@ import type { Attachment, Msg } from './types'
 export const MAX_ATTACHMENTS = 10
 /** Text files up to this size are sent as text. */
 export const MAX_TEXT_BYTES = 200 * 1024
+/** PDFs are kept as they are, so Rust's own limit applies. */
+export const MAX_PDF_BYTES = 10 * 1024 * 1024
 /** Longest side of an image after downscaling. */
 const MAX_SIDE = 1568
 const JPEG_QUALITY = 0.85
@@ -43,12 +46,13 @@ export const extOf = (name: string) => {
   return base.slice(dot + 1)
 }
 
-export type FileKind = 'image' | 'text'
+export type FileKind = Attachment['kind']
 
 /** What a file can be sent as, or null when it can't be attached. */
 export function kindOf(file: File): FileKind | null {
   if (IMAGE_MIMES.includes(file.type)) return 'image'
   const base = file.name.toLowerCase()
+  if (file.type === 'application/pdf' || extOf(base) === 'pdf') return 'pdf'
   if (file.type.startsWith('text/') || file.type === 'application/json') return 'text'
   if (TEXT_EXTENSIONS.has(extOf(base)) || TEXT_NAMES.has(base)) return 'text'
   // Some screenshot tools paste images with no type; trust a known image extension.
@@ -313,10 +317,11 @@ export function useAttachmentUrl(id: string | undefined): UrlState {
 const unavailable = (name: string) => `[Attachment ${name} is no longer available]`
 
 /**
- * A user message with attachments as parts: the typed text, one text part per text file,
- * then the images. A file that's gone becomes a short note instead.
+ * A user message with attachments as parts: the typed text, one text part per text file or PDF,
+ * then the images (a PDF's scanned pages among them). A file that's gone becomes a short note
+ * instead. `room`: how much of a PDF this model takes.
  */
-export async function buildParts(text: string, attachments: Attachment[]): Promise<Part[]> {
+export async function buildParts(text: string, attachments: Attachment[], room: PdfRoom = pdfRoom(false)): Promise<Part[]> {
   const texts: Part[] = []
   const images: Part[] = []
   if (text.trim()) texts.push({ type: 'text', text })
@@ -334,6 +339,14 @@ export async function buildParts(text: string, attachments: Attachment[]): Promi
   for (const { a, e } of loaded) {
     if (!e) {
       texts.push({ type: 'text', text: unavailable(a.name) })
+    } else if (a.kind === 'pdf') {
+      try {
+        const pdf = await pdfParts(a, async () => fromBase64(e.data), room, attachments, images.length)
+        texts.push(pdf.text)
+        images.push(...pdf.images)
+      } catch (err) {
+        texts.push({ type: 'text', text: `[The PDF ${a.name} couldn't be read: ${(err as Error).message}]` })
+      }
     } else if (a.kind === 'text') {
       texts.push({ type: 'text', text: textFilePart(a.name, new TextDecoder().decode(fromBase64(e.data))) })
     } else {
