@@ -29,6 +29,7 @@ import { ProvidersSection } from './ProvidersSection'
 import { McpSettings } from './McpSettings'
 import { EffortControl } from './EffortControl'
 import { SearchKeyRow } from './SearchKey'
+import { GitHubCard } from './GitHubCard'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
 import { openWhatsNew } from '../lib/changelog'
@@ -69,6 +70,10 @@ const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; blurb: stri
 
 /** The page that was open last, so Settings reopens where you left it. */
 let lastCategory: CategoryId = 'assistant'
+/** The page Settings opens on next. */
+export const nextSettingsPage = (id: CategoryId) => {
+  lastCategory = id
+}
 
 export function SettingsPanel(props: Props) {
   const { settings, onChange, onClose } = props
@@ -424,6 +429,11 @@ function WorkspacePage({ value, onChange }: ToolsProps) {
       </Card>
       <Card title="Tools in the folder" help="Offered when the chat has a folder (pick one above the message box).">
         <ToolTiles tools={IN_WORKSPACE} value={value} onChange={onChange} />
+      </Card>
+      <Card title="GitHub" help="Push, pull and branches are in the Changes drawer. Only you can push: the AI has no tool for it.">
+        <div className="set-card__extra">
+          <GitHubCard />
+        </div>
       </Card>
     </>
   )

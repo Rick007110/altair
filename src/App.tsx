@@ -15,7 +15,7 @@ import { forgetClips, recordingParts } from './lib/recording'
 import { Background } from './components/Background'
 import { Sidebar } from './components/Sidebar'
 import { ModelPicker } from './components/ModelPicker'
-import { SettingsPanel } from './components/SettingsPanel'
+import { SettingsPanel, nextSettingsPage } from './components/SettingsPanel'
 import { EmptyState } from './components/EmptyState'
 import { Message } from './components/Message'
 import { VISUALS_HINT } from './lib/visualsHint'
@@ -31,6 +31,7 @@ import { Orb } from './components/Orb'
 import { WorkspaceChip, folderName } from './components/WorkspaceChip'
 import { ProcessesButton, refreshProcesses } from './components/Processes'
 import { ChangesButton, useCheckpointUpdater } from './components/Changes'
+import { SETTINGS_EVENT } from './lib/github'
 import { checkpointIds, newCheckpointId, removeCheckpoints } from './lib/changes'
 import { PreviewPanel } from './components/canvas/PreviewPanel'
 import { DEVICES, getPreviewLive, lastPreviewUrl, previewSystemLine, waitForPreview } from './lib/preview'
@@ -199,6 +200,15 @@ export default function App() {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSettingsOpen(true)
   }, [])
+  // "Connect GitHub" in the Changes drawer.
+  useEffect(() => {
+    const open = () => {
+      nextSettingsPage('workspace')
+      openSettings()
+    }
+    window.addEventListener(SETTINGS_EVENT, open)
+    return () => window.removeEventListener(SETTINGS_EVENT, open)
+  }, [openSettings])
 
   /* ---------- desktop: theme, global shortcut, notifications ---------- */
   useTheme(settings.theme)
@@ -1305,7 +1315,7 @@ export default function App() {
                     onChange={(model) => setSettings((s) => ({ ...s, model }))}
                   />
                   <div className="topbar__spacer" data-tauri-drag-region />
-                  <ChangesButton chat={activeChat} model={settings.model} />
+                  <ChangesButton chat={activeChat} model={settings.model} streaming={isStreaming} />
                   <ProcessesButton />
                   <motion.button
                     type="button"

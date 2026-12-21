@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { FileDiff, FilePlus2, FileX, GitBranch, GitCommitHorizontal, LoaderCircle, Redo2, TriangleAlert, Undo2, X } from 'lucide-react'
+import { FileDiff, FilePlus2, FileX, GitCommitHorizontal, LoaderCircle, Redo2, TriangleAlert, Undo2, X } from 'lucide-react'
 import type { Chat, Checkpoint, Msg } from '../lib/types'
 import {
   changedFiles,
@@ -23,6 +23,7 @@ import {
 } from '../lib/changes'
 import { lineDiff } from '../lib/diff'
 import { useCoverPreview } from '../lib/previewCover'
+import { BranchButton, GitSync, NoRepository, useSyncState } from './GitSync'
 import { DiffView } from './ToolCard'
 import './workspace.css'
 import './changes.css'
@@ -346,7 +347,7 @@ function RedoConflicts({ msgId, cp, skipped, onClose, compact }: { msgId: string
 /* ------------------------------------------------------------ drawer --- */
 
 /** The Changes button in the top bar (with the number of files), and its drawer. */
-export function ChangesButton({ chat, model }: { chat?: Chat | null; model: string }) {
+export function ChangesButton({ chat, model, streaming = false }: { chat?: Chat | null; model: string; streaming?: boolean }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -358,10 +359,27 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
     return set.size
   }, [messages])
 
-  // Another chat, or nothing changed: the drawer closes.
+  // A git folder has something to show (branches, pull) before the chat changes anything.
+  const root = chat?.workspace
+  const [repo, setRepo] = useState(false)
   useEffect(() => {
-    if (!files.length) setOpen(false)
-  }, [files.length])
+    setRepo(false)
+    if (!root) return
+    let live = true
+    gitStatus(root).then(
+      (g) => live && setRepo(g.repo),
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [root])
+  const shown = files.length > 0 || repo
+
+  // Another chat, or nothing to show: the drawer closes.
+  useEffect(() => {
+    if (!shown) setOpen(false)
+  }, [shown])
   useEffect(() => setOpen(false), [chat?.id])
 
   useEffect(() => {
@@ -376,7 +394,7 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
   return (
     <div className="procs chg" ref={wrap}>
       <AnimatePresence initial={false}>
-        {files.length > 0 && (
+        {shown && (
           <motion.button
             key="btn"
             ref={button}
@@ -385,7 +403,7 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
             onClick={() => setOpen((o) => !o)}
             aria-haspopup="dialog"
             aria-expanded={open}
-            title={`${plural(files.length, 'file')} changed in this chat`}
+            title={files.length ? `${plural(files.length, 'file')} changed in this chat` : 'Branches, push and pull'}
             initial={{ opacity: 0, scale: 0.6, filter: 'blur(6px)' }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
             exit={{ opacity: 0, scale: 0.6, filter: 'blur(6px)' }}
@@ -395,9 +413,11 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
             <FileDiff size={15} strokeWidth={2.2} aria-hidden />
             <span className="procs__label">Changes</span>
             <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span key={live} className="procs__count" initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={spring}>
-                {live}
-              </motion.span>
+              {files.length > 0 && (
+                <motion.span key={live} className="procs__count" initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={spring}>
+                  {live}
+                </motion.span>
+              )}
             </AnimatePresence>
           </motion.button>
         )}
@@ -408,6 +428,7 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
           <ChangesDrawer
             chat={chat}
             model={model}
+            streaming={streaming}
             onClose={() => {
               setOpen(false)
               button.current?.focus()
@@ -422,7 +443,7 @@ export function ChangesButton({ chat, model }: { chat?: Chat | null; model: stri
 type FileStat = { diff: FileDiffText; added: number; removed: number } | { error: string }
 const MAX_STATS = 80
 
-function ChangesDrawer({ chat, model, onClose }: { chat: Chat; model: string; onClose: () => void }) {
+function ChangesDrawer({ chat, model, streaming, onClose }: { chat: Chat; model: string; streaming: boolean; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   const replies = useMemo(() => changedReplies(chat.messages), [chat.messages])
   const ids = useMemo(() => checkpointIds(chat.messages), [chat.messages])
@@ -472,6 +493,7 @@ function ChangesDrawer({ chat, model, onClose }: { chat: Chat; model: string; on
       live = false
     }
   }, [root, epoch])
+  const sync = useSyncState(root, epoch)
 
   // Covers the preview while they overlap (the preview webview draws above all HTML).
   const [overlap, setOverlap] = useState(false)
@@ -536,9 +558,14 @@ function ChangesDrawer({ chat, model, onClose }: { chat: Chat; model: string; on
         </button>
       </div>
 
-      {git?.repo && root && <GitSection root={root} status={git} files={files} model={model} onDone={refresh} />}
+      {git?.repo && root ? (
+        <GitSection root={root} status={git} sync={sync} files={files} model={model} streaming={streaming} onDone={refresh} />
+      ) : (
+        root && sync.state && !sync.state.repo && <NoRepository root={root} state={sync.state} onDone={refresh} />
+      )}
 
       <div className="chg__body">
+        {!files.length && <p className="chg__hint">The AI hasn't changed any files in this chat.</p>}
         {commands && <p className="chg__hint">Changes made by commands (installs, builds) aren't tracked, so they can't be undone here.</p>}
         {replies.map(({ msg, ask, n }) => {
           const cp = msg.checkpoint!
@@ -624,7 +651,18 @@ function FileDiffPanel({ path, stat }: { path: string; stat?: FileStat }) {
 
 /* --------------------------------------------------------------- git --- */
 
-function GitSection({ root, status, files, model, onDone }: { root: string; status: GitStatus; files: string[]; model: string; onDone: () => void }) {
+interface GitSectionProps {
+  root: string
+  status: GitStatus
+  sync: ReturnType<typeof useSyncState>
+  files: string[]
+  model: string
+  streaming: boolean
+  onDone: () => void
+}
+
+function GitSection({ root, status, sync, files, model, streaming, onDone }: GitSectionProps) {
+  const [branches, setBranches] = useState(false)
   const [composing, setComposing] = useState(false)
   const [message, setMessage] = useState('')
   const [writing, setWriting] = useState(false)
@@ -676,11 +714,10 @@ function GitSection({ root, status, files, model, onDone }: { root: string; stat
   return (
     <div className="chg-git">
       <div className="chg-git__bar">
-        <GitBranch size={13} aria-hidden />
-        <span className="chg-git__branch">{status.branch ?? 'detached HEAD'}</span>
-        <span className="chg-git__dirty">{status.dirty ? `${plural(status.dirty, 'file')} ${status.dirty === 1 ? 'differs' : 'differ'} from HEAD` : 'Clean: nothing differs from HEAD'}</span>
+        {sync.state && <BranchButton state={sync.state} open={branches} onToggle={() => setBranches((o) => !o)} />}
+        <span className="chg-git__dirty">{status.dirty ? `${plural(status.dirty, 'file')} not committed` : 'Everything is committed'}</span>
         {!composing && (
-          <button type="button" className="chg-row__btn chg-git__commit" onClick={start} disabled={!mine.length} title={mine.length ? undefined : "None of this chat's files differ from HEAD"}>
+          <button type="button" className="chg-row__btn chg-git__commit" onClick={start} disabled={!mine.length} title={mine.length ? undefined : 'This chat has no files to commit'}>
             <GitCommitHorizontal size={13} /> Commit{mine.length ? ` ${plural(mine.length, 'file')}` : ''}
           </button>
         )}
@@ -737,6 +774,20 @@ function GitSection({ root, status, files, model, onDone }: { root: string; stat
         )}
       </AnimatePresence>
       {output && <pre className={`chg-git__out ${output.ok ? '' : 'chg-git__out--error'}`}>{output.text}</pre>}
+      {sync.state && (
+        <GitSync
+          root={root}
+          state={sync.state}
+          checking={sync.checking}
+          check={sync.check}
+          mine={mine.map((f) => f.path)}
+          model={model}
+          streaming={streaming}
+          branchesOpen={branches}
+          setBranchesOpen={setBranches}
+          onDone={onDone}
+        />
+      )}
     </div>
   )
 }
