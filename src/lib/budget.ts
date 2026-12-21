@@ -85,8 +85,9 @@ export const imageTokensFor = (width?: number, height?: number) =>
  * leaving room for the answer. The newest message is always kept, and so are the
  * last `pinned` messages (the reply in progress). An assistant message with tool
  * calls is never separated from its tool results: they're kept or dropped together.
+ * `extra`: tokens something else in the request takes (a summary of the old messages).
  */
-export function fitToLimit(messages: ApiMessage[], limit: number, tools?: ToolDef[], pinned = 1) {
+export function fitToLimit(messages: ApiMessage[], limit: number, tools?: ToolDef[], pinned = 1, extra = 0) {
   const usable = Math.floor(limit * 0.92)
   const reserve = Math.floor(limit * 0.4)
   // Every system message at the top (the user's prompt, the visuals hint, the skills
@@ -104,7 +105,7 @@ export function fitToLimit(messages: ApiMessage[], limit: number, tools?: ToolDe
   }
   const cost = (g: ApiMessage[]) => g.reduce((n, m) => n + estimate(m), 0)
 
-  let used = system.reduce((n, m) => n + estimate(m), 0) + estimateTools(tools)
+  let used = system.reduce((n, m) => n + estimate(m), 0) + estimateTools(tools) + extra
   const kept: ApiMessage[][] = []
   let keptCount = 0
   for (let i = groups.length - 1; i >= 0; i--) {
@@ -122,12 +123,15 @@ export function fitToLimit(messages: ApiMessage[], limit: number, tools?: ToolDe
     used -= cost(g)
   }
 
+  const left = rest.slice(0, rest.length - keptCount)
   return {
     messages: [...system, ...kept.flat()],
+    /** The messages that didn't fit. */
+    left,
     // Whatever input didn't use goes to the answer.
     maxTokens: Math.max(256, Math.min(8192, usable - used)),
     // Counted the way the user sees them: one per question and one per reply.
-    dropped: rest.slice(0, rest.length - keptCount).filter((m) => m.role === 'user' || (m.role === 'assistant' && !m.tool_calls?.length)).length,
+    dropped: left.filter((m) => m.role === 'user' || (m.role === 'assistant' && !m.tool_calls?.length)).length,
   }
 }
 

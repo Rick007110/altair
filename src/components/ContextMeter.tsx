@@ -58,7 +58,7 @@ export function ContextMeter({ used, limit }: { used: number; limit?: number }) 
   const pct = Math.round((used / limit) * 100)
   const tone = share > 0.9 ? 'full' : share > 0.75 ? 'high' : 'ok'
   const label = `≈${shortTokens(used)} of ${shortTokens(limit)} tokens`
-  const note = tone === 'full' ? 'Nearly full: older messages get left out, or start a new chat.' : tone === 'high' ? 'Filling up.' : ''
+  const note = tone === 'full' ? 'Nearly full: older messages get summarized or left out.' : tone === 'high' ? 'Filling up.' : ''
   return (
     <span className={`ctx-meter ctx-meter--${tone}`} tabIndex={0} role="img" aria-label={`Context: ${label} (${pct}%)`}>
       <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>

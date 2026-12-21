@@ -46,6 +46,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # (tauri uses getrandom 0.3, the SDK and hyper-util base64 0.23), so they add no new crate.
 getrandom = "0.3"
 base64 = "0.23"
+# Backups are zip files (backup.rs). Already in the tree through the updater, so no new crate.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 # The preview's DevTools connection: WebView2's own CDP calls, on the webview Tauri made.
 # Same versions tauri/wry already use, so they add no new crate.

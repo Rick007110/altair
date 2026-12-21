@@ -8,8 +8,11 @@ import {
   Ellipsis,
   Folder,
   FolderTree,
+  GitBranch,
   MessageSquare,
   PanelLeftClose,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings2,
@@ -24,6 +27,7 @@ import { Orb } from './Orb'
 import { TypeText } from './bits'
 import { folderName } from './WorkspaceChip'
 import './sidebar.css'
+import './chats.css'
 
 interface Props {
   chats: Chat[]
@@ -35,6 +39,7 @@ interface Props {
   /** A new chat in this folder (a project group's "+"). */
   onNewIn: (folder: string) => void
   onDelete: (id: string) => void
+  onPin: (id: string) => void
   onExport: (id: string) => void
   onCopy: (id: string) => void
   onClose: () => void
@@ -45,6 +50,7 @@ interface Props {
 const GROUP_KEY = 'harness.sidebarGroup'
 const COLLAPSED_KEY = 'harness.sidebarCollapsed'
 const NO_FOLDER = '\u0000none'
+const PINNED = '\u0000pinned'
 
 /* Ctrl+K may come while the sidebar is closed: the request waits for it to mount. */
 let focusWanted = false
@@ -89,14 +95,16 @@ const Marked = ({ s }: { s: Snippet }) => (
 
 interface MenuProps {
   at: { x: number; y: number }
+  pinned: boolean
+  onPin: () => void
   onExport: () => void
   onCopy: () => void
   onDelete: () => void
   onClose: () => void
 }
 
-/** Export, copy and delete for one chat. Fixed to the window so the list's scroll can't clip it. */
-function ChatMenu({ at, onExport, onCopy, onDelete, onClose }: MenuProps) {
+/** Pin, export, copy and delete for one chat. Fixed to the window so the list's scroll can't clip it. */
+function ChatMenu({ at, pinned, onPin, onExport, onCopy, onDelete, onClose }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [sure, setSure] = useState(false)
   const [pos, setPos] = useState(at)
@@ -148,6 +156,10 @@ function ChatMenu({ at, onExport, onCopy, onDelete, onClose }: MenuProps) {
       exit={{ opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.12 } }}
       transition={{ type: 'spring', stiffness: 520, damping: 32 }}
     >
+      <button type="button" role="menuitem" onClick={onPin}>
+        {pinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />} {pinned ? 'Unpin' : 'Pin to the top'}
+      </button>
+      <div className="chat-menu__sep" />
       <button type="button" role="menuitem" onClick={onExport}>
         <Download size={14} aria-hidden /> Export as Markdown…
       </button>
@@ -181,7 +193,14 @@ const ChatRow = memo(function ChatRow({ chat, active, live, hit, menuOpen, onSel
       <button className="chat-item__main" onClick={() => onSelect(chat.id, hit?.msgId)} aria-current={active ? 'page' : undefined}>
         {live && <span className="live-dot" aria-label="generating" />}
         <span className="chat-item__text">
-          <span className="chat-item__title">{hit?.inTitle && !hit.msgId ? <Marked s={hit.snippet} /> : <TypeText text={chat.title} />}</span>
+          <span className="chat-item__title">
+            {chat.branch && (
+              <GitBranch size={13} className="chat-item__branch" role="img" aria-label="Branch">
+                <title>{`Branched from “${chat.branch.title}”`}</title>
+              </GitBranch>
+            )}
+            {hit?.inTitle && !hit.msgId ? <Marked s={hit.snippet} /> : <TypeText text={chat.title} />}
+          </span>
           {hit?.msgId && (
             <span className="chat-item__snippet">
               <Marked s={hit.snippet} />
@@ -198,7 +217,7 @@ const ChatRow = memo(function ChatRow({ chat, active, live, hit, menuOpen, onSel
         aria-label="Chat options"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        title="Export, copy or delete"
+        title="Pin, export, copy or delete"
       >
         <Ellipsis size={15} />
       </button>
@@ -208,7 +227,7 @@ const ChatRow = memo(function ChatRow({ chat, active, live, hit, menuOpen, onSel
 
 /* ----------------------------------------------------------- sidebar --- */
 
-export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onNewIn, onDelete, onExport, onCopy, onClose, onSettings, onSkills }: Props) {
+export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onNewIn, onDelete, onPin, onExport, onCopy, onClose, onSettings, onSkills }: Props) {
   const [menu, setMenu] = useState<{ id: string; at: { x: number; y: number } } | null>(null)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -217,7 +236,7 @@ export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onN
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLElement>(null)
 
-  const sorted = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt), [chats])
+  const sorted = useMemo(() => [...chats].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt), [chats])
 
   // Typing stays instant: the search runs a moment after the last key, on the deferred list.
   useEffect(() => {
@@ -284,24 +303,31 @@ export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onN
     <motion.li
       key={chat.id}
       layout
+      // Grouped, a pinned chat moves to another list: the shared id lets it glide there.
+      layoutId={grouped && !searching ? `chat-${chat.id}` : undefined}
       initial={{ opacity: 0, x: -16, height: 0 }}
       animate={{ opacity: 1, x: 0, height: 'auto' }}
       exit={{ opacity: 0, x: -24, height: 0, transition: { duration: 0.22 } }}
       transition={rowSpring}
     >
-      {header && <div className="chat-list__group">{header}</div>}
+      {header && (
+        <div className={`chat-list__group ${header === 'Pinned' ? 'chat-list__group--pinned' : ''}`}>
+          {header === 'Pinned' && <Pin size={11} aria-hidden />}
+          {header}
+        </div>
+      )}
       {row(chat)}
     </motion.li>
   )
 
-  // Project groups, newest activity first; chats without a folder last.
+  // Pinned chats first, then project groups, newest activity first; chats without a folder last.
   const groups = useMemo(() => {
     if (!grouped) return []
     const map = new Map<string, { key: string; path?: string; chats: Chat[] }>()
     for (const c of sorted) {
-      const key = folderKey(c.workspace)
+      const key = c.pinned ? PINNED : folderKey(c.workspace)
       let g = map.get(key)
-      if (!g) map.set(key, (g = { key, path: c.workspace, chats: [] }))
+      if (!g) map.set(key, (g = { key, path: c.pinned ? undefined : c.workspace, chats: [] }))
       g.chats.push(c)
     }
     const list = [...map.values()]
@@ -421,14 +447,15 @@ export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onN
             <AnimatePresence initial={false}>
               {groups.map((g) => {
                 const open = !collapsed.has(g.key)
-                const name = g.path ? folderName(g.path) : 'No folder'
+                const name = g.key === PINNED ? 'Pinned' : g.path ? folderName(g.path) : 'No folder'
                 return (
                   <motion.li key={`g:${g.key}`} layout="position" className="sb-group" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0 }} transition={rowSpring}>
                     <div className="sb-group__head">
-                      <button type="button" className="sb-group__toggle" onClick={() => toggleGroup(g.key)} aria-expanded={open} title={g.path ?? 'Chats without a folder'}>
+                      <button type="button" className="sb-group__toggle" onClick={() => toggleGroup(g.key)} aria-expanded={open} title={g.path ?? (g.key === PINNED ? 'Pinned chats' : 'Chats without a folder')}>
                         <motion.span className="sb-group__chev" animate={{ rotate: open ? 90 : 0 }} transition={{ type: 'spring', stiffness: 520, damping: 32 }} aria-hidden>
                           <ChevronRight size={13} />
                         </motion.span>
+                        {g.key === PINNED && <Pin size={13} className="sb-group__icon" aria-hidden />}
                         {g.path && <Folder size={13} className="sb-group__icon" aria-hidden />}
                         <span className="sb-group__name">{name}</span>
                         <span className="sb-group__n">{g.chats.length}</span>
@@ -462,7 +489,7 @@ export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onN
           <ul>
             <AnimatePresence initial={false}>
               {sorted.map((chat) => {
-                const group = groupLabel(chat.updatedAt)
+                const group = chat.pinned ? 'Pinned' : groupLabel(chat.updatedAt)
                 const showGroup = group !== lastGroup
                 lastGroup = group
                 return item(chat, showGroup ? group : undefined)
@@ -478,6 +505,11 @@ export function Sidebar({ chats, activeId, streamingChatId, onSelect, onNew, onN
           <ChatMenu
             key={menu.id}
             at={menu.at}
+            pinned={Boolean(menuChat.pinned)}
+            onPin={() => {
+              closeMenu()
+              onPin(menuChat.id)
+            }}
             onClose={closeMenu}
             onExport={() => {
               closeMenu()

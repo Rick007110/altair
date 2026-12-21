@@ -12,6 +12,7 @@ import {
   Palette,
   Plug,
   RefreshCw,
+  ScrollText,
   Shapes,
   ShieldCheck,
   Sparkles,
@@ -35,6 +36,8 @@ import { openWhatsNew } from '../lib/changelog'
 import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
 import { CheckpointUsage } from './Changes'
+import { BackupCard } from './BackupCard'
+import type { RestoreHost } from '../lib/backup'
 import './workspace.css'
 import './settings.css'
 
@@ -50,6 +53,10 @@ interface Props {
   /** Reload providers and models after a change in the Providers section. */
   onProvidersChanged: () => void
   toast: (text: string) => void
+  /** What backup and restore read and change. */
+  backup: RestoreHost
+  /** A reply is running. */
+  replying: boolean
 }
 
 type CategoryId = 'assistant' | 'appearance' | 'providers' | 'tools' | 'workspace' | 'preview' | 'mcp' | 'updates' | 'data'
@@ -244,7 +251,7 @@ export function SettingsPanel(props: Props) {
                     <UpdatesRow />
                   </Card>
                 )}
-                {cat === 'data' && <DataPage chatCount={props.chatCount} onClearAll={props.onClearAll} />}
+                {cat === 'data' && <DataPage chatCount={props.chatCount} onClearAll={props.onClearAll} backup={props.backup} replying={props.replying} />}
               </motion.div>
             </AnimatePresence>
           </div>
@@ -259,7 +266,7 @@ export function SettingsPanel(props: Props) {
 const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 320, damping: 30 } } } as const
 
 /** A group of settings on one surface. */
-function Card({ title, help, children }: { title?: string; help?: string; children: React.ReactNode }) {
+export function Card({ title, help, children }: { title?: string; help?: string; children: React.ReactNode }) {
   return (
     <motion.section className="set-card" variants={item}>
       {title && <h4 className="set-card__title">{title}</h4>}
@@ -270,7 +277,7 @@ function Card({ title, help, children }: { title?: string; help?: string; childr
 }
 
 /** One setting: icon, name and help on the left, its control on the right. */
-function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: string; help?: React.ReactNode; children: React.ReactNode }) {
+export function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: string; help?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="set-row">
       {Icon && (
@@ -287,7 +294,7 @@ function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: 
   )
 }
 
-function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
+export function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
   return (
     <button className={`switch ${on ? 'switch--on' : ''} ${small ? 'switch--sm' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle}>
       <motion.span layout className="switch__knob" transition={{ type: 'spring', stiffness: 700, damping: 30 }} />
@@ -316,6 +323,15 @@ function AssistantPage({ settings, set }: { settings: Settings; set: <K extends 
           placeholder="e.g. You are a helpful assistant who keeps answers short and has a sense of humor."
           onChange={(e) => set('systemPrompt', e.target.value)}
         />
+      </Card>
+      <Card>
+        <Row
+          icon={ScrollText}
+          title="Summarize long chats"
+          help="When a chat gets too long for the model, its oldest messages are summarized once and the summary goes along instead. Off: they are left out."
+        >
+          <Switch on={settings.summarize} label="Summarize long chats" onToggle={() => set('summarize', !settings.summarize)} />
+        </Row>
       </Card>
       <Card>
         {/* Temperature and Effort trade places when the model's provider changes. */}
@@ -639,7 +655,7 @@ function UpdatesRow() {
 
 /* ---------- Data ---------- */
 
-function DataPage({ chatCount, onClearAll }: { chatCount: number; onClearAll: () => void }) {
+function DataPage({ chatCount, onClearAll, backup, replying }: { chatCount: number; onClearAll: () => void; backup: RestoreHost; replying: boolean }) {
   const [confirm, setConfirm] = useState(false)
   /** Attachment files kept on this PC; null until known (or when Rust can't say). */
   const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null)
@@ -675,6 +691,7 @@ function DataPage({ chatCount, onClearAll }: { chatCount: number; onClearAll: ()
         </div>
         <CheckpointUsage epoch={chatCount * 1000 + usageEpoch} />
       </Card>
+      <BackupCard host={backup} busy={replying} />
       <Card title="Delete everything" help="Removes every conversation with its attachments, recordings and undo history. Files in your folders stay.">
         <button
           className={`danger-btn ${confirm ? 'danger-btn--confirm' : ''}`}
