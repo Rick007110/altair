@@ -164,6 +164,7 @@ const message = obj<Msg>({
     tries: num,
     url: str,
   }),
+  during: bool,
   createdAt: need(time),
 })
 
@@ -172,6 +173,13 @@ const messages: Check = (v) => {
   if (!Array.isArray(v)) return undefined
   const out = v.map(message) as (Msg | undefined)[]
   return out.every(Boolean) && new Set(out.map((m) => m!.id)).size === out.length ? out : undefined
+}
+
+/** Messages that still wait: damaged ones are left out, the chat itself stays. */
+const queue: Check = (v) => {
+  const seen = new Set<string>()
+  const out = (list(message)(v) as Msg[] | undefined)?.filter((m) => m.role === 'user' && !seen.has(m.id) && seen.add(m.id))
+  return out?.length ? out : undefined
 }
 
 const chat = obj<Chat>({
@@ -187,6 +195,7 @@ const chat = obj<Chat>({
   pinned: bool,
   branch: obj<BranchOrigin>({ chatId: need(id), msgId: need(str), title: need(str) }),
   summary: obj<ChatSummary>({ text: need(str), upTo: need(str), model: need(str), createdAt: need(time) }),
+  queue,
 })
 
 /** A chat from a file, checked, or null when it's damaged. */

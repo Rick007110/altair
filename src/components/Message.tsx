@@ -100,6 +100,8 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
   const toolsBusy = rounds.some((r) => r.tools.some((t) => t.status === 'running'))
   const pending = streaming && !answer && !reasoning && !toolsBusy
   const orbState = pending || reasoningLive || toolsBusy ? 'thinking' : streaming ? 'streaming' : 'idle'
+  // Ended after its tools because a queued message went in: complete, though it has no answer.
+  const settled = Boolean(answer || msg.stats || msg.stopped || msg.stop === 'queued')
   // The round whose tool calls the model is still writing.
   const writingRound = streaming && rounds.length && rounds[rounds.length - 1].tools.some((t) => t.streaming) ? rounds.length - 1 : -1
 
@@ -163,7 +165,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
         )}
 
         <AnimatePresence>
-          {!streaming && (answer || msg.stats || msg.stopped) && !msg.error && (
+          {!streaming && settled && !msg.error && (
             <motion.div
               className="msg__actions"
               initial={{ opacity: 0, y: -4 }}
@@ -205,7 +207,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
           )}
         </AnimatePresence>
         {/* A reply without the row above (an error) can still be branched from. */}
-        {!streaming && (msg.error || !(answer || msg.stats || msg.stopped)) && (
+        {!streaming && (msg.error || !settled) && (
           <div className="msg__actions">
             <BranchButton msgId={msg.id} actions={actions} />
           </div>

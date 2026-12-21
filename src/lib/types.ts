@@ -87,7 +87,7 @@ export interface Msg {
   trimmed?: number
   /** Older messages the chat's summary stood in for. */
   summarized?: number
-  /** Why the reply ended, as the provider said it (`end_turn`, `max_tokens`, `refusal`, `length`, …). */
+  /** Why the reply ended, as the provider said it (`end_turn`, `max_tokens`, `refusal`, `length`, …), or `queued`: a queued message went in after its tools. */
   stop?: string
   /** Something the provider wants the user to know, e.g. a fallback model answered. */
   notice?: string
@@ -111,6 +111,8 @@ export interface Msg {
   auto?: 'fix'
   /** What the preview check after this reply found; on an automatic message, what it asks to fix. */
   check?: PreviewCheck
+  /** User messages that waited in the queue and went in between tool rounds; the model is told so. */
+  during?: boolean
   createdAt: number
 }
 
@@ -266,6 +268,8 @@ export interface Chat {
   pinned?: boolean
   branch?: BranchOrigin
   summary?: ChatSummary
+  /** User messages waiting to be sent, in order (lib/queue.ts). */
+  queue?: Msg[]
 }
 
 export interface ModelInfo {

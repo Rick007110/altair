@@ -1,0 +1,238 @@
+/* ==========================================================================
+   The message queue, between the thread and the message box (Queue.tsx).
+   ========================================================================== */
+.queue-wrap {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 100%;
+  max-width: calc(var(--thread-w) + 48px);
+  margin: 0 auto;
+  padding: 0 34px;
+}
+
+.queue {
+  --tone: var(--a1-rgb);
+  overflow: hidden;
+}
+
+.queue--held {
+  --tone: var(--a4-rgb);
+}
+
+.queue__card {
+  margin-bottom: 8px;
+  border-radius: 16px;
+  border: 1px solid rgba(var(--tone), 0.28);
+  background: rgba(var(--raised), 0.86);
+  transition: border-color 0.25s;
+}
+
+/* The fade under the messages belongs under the queue as well, not over it. */
+.queue-wrap:has(.queue) + .composer-wrap::before {
+  display: none;
+}
+
+.main .to-bottom {
+  margin-bottom: var(--queue-h, 0px);
+}
+
+.queue__head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 6px 8px 6px 12px;
+}
+
+.queue__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  color: rgb(var(--tone));
+  background: rgba(var(--tone), 0.13);
+}
+
+.queue__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.queue__status strong {
+  font-weight: 700;
+}
+
+.queue__why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.queue__go {
+  flex: none;
+  border-color: color-mix(in srgb, var(--a2) 55%, transparent);
+  background: color-mix(in srgb, var(--a2) 22%, transparent);
+}
+
+.queue__go:hover {
+  border-color: var(--a2);
+  background: color-mix(in srgb, var(--a2) 34%, transparent);
+}
+
+.queue__list {
+  max-height: min(212px, 28vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.queue__item {
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+
+.queue__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 13px;
+}
+
+.queue__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.queue__words {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+
+.queue__extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.queue__extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.queue__extra svg {
+  flex: none;
+}
+
+.queue__extra span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.queue__remove:hover {
+  color: var(--danger-text);
+}
+
+.queue__now {
+  height: 28px;
+  margin-left: 4px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: rgba(var(--ink), 0.06);
+  transition: color 0.2s, background 0.2s;
+}
+
+.queue__now:hover {
+  color: var(--text);
+  background: rgba(var(--ink), 0.12);
+}
+
+/* ---------- editing in place ---------- */
+.queue__edit {
+  padding: 8px;
+}
+
+.queue__edit textarea {
+  display: block;
+  width: 100%;
+  max-height: 130px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--a2) 55%, transparent);
+  outline: 0;
+  resize: none;
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.queue__edit textarea:focus {
+  border-color: var(--a2);
+}
+
+.queue__edit .queue__extras {
+  padding: 6px 4px 0;
+}
+
+.queue__edit-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---------- in the sidebar ---------- */
+.chat-item__title .chat-item__queue {
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--a1);
+}
+
+@media (max-width: 860px) {
+  .queue-wrap {
+    padding: 0 20px;
+  }
+}
+
+@media (max-width: 560px) {
+  .queue__why {
+    white-space: normal;
+  }
+}

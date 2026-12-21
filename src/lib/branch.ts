@@ -1,6 +1,7 @@
 import { deleteRecordings } from './api'
 import { attachmentIds, recordingIds, removeAttachments } from './attachments'
 import { checkpointIds, removeCheckpoints } from './changes'
+import { allMessages } from './queue'
 import { forgetClips } from './recording'
 import { uid, type Chat, type ChatSummary, type Msg } from './types'
 
@@ -13,7 +14,7 @@ import { uid, type Chat, type ChatSummary, type Msg } from './types'
 /** The files, recordings and undo points `gone` had and none of `left` uses are deleted. */
 export function releaseFiles(gone: Msg[], left: Chat[]) {
   const unused = (idsOf: (m: Msg[]) => string[]) => {
-    const used = new Set(left.flatMap((c) => idsOf(c.messages)))
+    const used = new Set(left.flatMap((c) => idsOf(allMessages(c))))
     return [...new Set(idsOf(gone))].filter((id) => id && !used.has(id))
   }
   removeAttachments(unused(attachmentIds))
@@ -42,7 +43,7 @@ function copyMessages(messages: Msg[], summary?: ChatSummary) {
 
 /**
  * A new chat with the first `count` messages of `chat`. "Allow for this chat" isn't copied: it
- * was given for that chat only.
+ * was given for that chat only. Neither are messages that still wait in the queue.
  */
 export function branchChat(chat: Chat, count: number): Chat {
   const now = Date.now()

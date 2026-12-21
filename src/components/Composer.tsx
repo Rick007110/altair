@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { useSkills, type Skill } from '../lib/skills'
 import { SkillChip, SkillMenu, matchSkills } from './skills/SkillMenu'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, Paperclip, Square } from 'lucide-react'
+import { ArrowUp, ListPlus, Paperclip, Square } from 'lucide-react'
 import { dictationSupported, useDictation } from '../lib/dictation'
 import { MicButton, VoiceWave } from './Voice'
 import { PromptsButton } from './Prompts'
@@ -23,6 +23,7 @@ export interface ComposerHandle {
 }
 
 interface Props {
+  /** A reply runs (in any chat): what's sent now goes in the queue. */
   streaming: boolean
   disabled?: boolean
   /** Why dictation can't be used right now (e.g. no Groq key); disables the mic. */
@@ -195,7 +196,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 
   const clipUsable = Boolean(clip && clip.status !== 'error')
   const hasContent = text.trim().length > 0 || att.items.length > 0 || picks.length > 0 || clipUsable
-  const canSend = hasContent && !streaming && !disabled && !waitingUpload
+  const canSend = hasContent && !disabled && !waitingUpload
 
   const submit = useCallback(async () => {
     if (dict.state !== 'idle') {
@@ -204,7 +205,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       dict.stop()
       return
     }
-    if (waitingRef.current || streaming || disabled) return
+    if (waitingRef.current || disabled) return
     const clipWaiting = () => Boolean(clipRef.current && clipRef.current.status !== 'error')
     if (!textRef.current.trim() && !att.itemsRef.current.length && !picksRef.current.length && !clipWaiting()) return
     // Send waits for files (and picked elements' crops) that are still being saved, and for
@@ -230,7 +231,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     setText('')
     setChunks([])
     setBurst((b) => b + 1)
-  }, [dict, streaming, disabled, onSend, att])
+  }, [dict, disabled, onSend, att])
 
   // Files dragged over the window: a full-window overlay, and a drop anywhere attaches them.
   const addRef = useRef(att.add)
@@ -425,7 +426,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       ? '' // the "hearing you" bars take this spot
       : dict.state === 'listening'
         ? 'Listening… just start talking'
-      : 'Ask anything, or type / for skills and prompts…'
+        : streaming
+          ? 'Type your next message, it waits its turn…'
+          : 'Ask anything, or type / for skills and prompts…'
 
   return (
     <div className="composer-wrap">
@@ -537,7 +540,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.2 }}
               >
-                <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line
+                {streaming ? (
+                  <>
+                    <kbd>Enter</kbd> to queue · <kbd>Esc</kbd> to stop
+                  </>
+                ) : (
+                  <>
+                    <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line
+                  </>
+                )}
                 {CAN_DICTATE && (
                   <>
                     {' '}
@@ -592,6 +603,29 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             </motion.button>
             <PromptsButton text={text} onPick={pickPrompt} disabled={disabled} />
             {CAN_DICTATE && <MicButton state={dict.state} onClick={toggleDictation} disabled={disabled || Boolean(dictationBlocked)} blockedReason={dictationBlocked} />}
+            {/* While a reply runs, Stop keeps its place and what's typed gets its own button. */}
+            <AnimatePresence initial={false}>
+              {streaming && (hasContent || waitingUpload) && (
+                <motion.div
+                  key="queue"
+                  className="send-slot"
+                  initial={{ scale: 0, width: 0, marginLeft: -8 }}
+                  animate={{ scale: 1, width: 38, marginLeft: 0 }}
+                  exit={{ scale: 0, width: 0, marginLeft: -8 }}
+                  transition={{ type: 'spring', stiffness: 500, damping: 34 }}
+                >
+                  {waitingUpload ? (
+                    <button type="button" className="send send--waiting" disabled aria-label="Getting attachments ready, queues when done" title="Getting attachments ready… queues when done">
+                      <span className="att-spinner" />
+                    </button>
+                  ) : (
+                    <button type="submit" className={`send ${canSend ? 'send--ready' : ''}`} disabled={!canSend} aria-label="Add to queue" title="Add to queue (Enter): sent at the next good moment">
+                      <ListPlus size={18} strokeWidth={2.3} />
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
             <div className="send-slot">
               {/* little particle burst on send */}
               <AnimatePresence>
@@ -612,7 +646,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
                 )}
               </AnimatePresence>
               <AnimatePresence mode="popLayout" initial={false}>
-                {waitingUpload ? (
+                {waitingUpload && !streaming ? (
                   <motion.button
                     key="waiting"
                     type="button"

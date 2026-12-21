@@ -9,6 +9,7 @@ import {
   Folder,
   FolderTree,
   GitBranch,
+  Hourglass,
   MessageSquare,
   PanelLeftClose,
   Pin,
@@ -199,6 +200,11 @@ const ChatRow = memo(function ChatRow({ chat, active, live, hit, menuOpen, onSel
                 <title>{`Branched from “${chat.branch.title}”`}</title>
               </GitBranch>
             )}
+            {chat.queue?.length ? (
+              <Hourglass size={12} className="chat-item__queue" role="img" aria-label={`${chat.queue.length} queued`}>
+                <title>{`${chat.queue.length} queued ${chat.queue.length === 1 ? 'message' : 'messages'}`}</title>
+              </Hourglass>
+            ) : null}
             {hit?.inTitle && !hit.msgId ? <Marked s={hit.snippet} /> : <TypeText text={chat.title} />}
           </span>
           {hit?.msgId && (

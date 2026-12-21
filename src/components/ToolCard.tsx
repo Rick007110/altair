@@ -214,8 +214,13 @@ function ApprovalPanel({ runId, info }: { runId: string; info: Approval }) {
   const isFile = info.kind === 'file'
 
   // The card asks for attention: the primary answer gets focus, so Enter allows and Esc denies.
+  // Not while the user is typing (a message for the queue): that Enter would allow this instead.
   useEffect(() => {
-    const t = window.setTimeout(() => primary.current?.focus({ preventScroll: false }), 120)
+    const t = window.setTimeout(() => {
+      const at = document.activeElement
+      if ((at instanceof HTMLTextAreaElement || at instanceof HTMLInputElement) && at.value) return
+      primary.current?.focus({ preventScroll: false })
+    }, 120)
     return () => window.clearTimeout(t)
   }, [])
 

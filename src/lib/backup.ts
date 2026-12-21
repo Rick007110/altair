@@ -3,6 +3,7 @@ import { attachmentIds, recordingIds } from './attachments'
 import { releaseFiles } from './branch'
 import { checkpointIds } from './changes'
 import { checkChat } from './chatShape'
+import { allMessages } from './queue'
 import { STORAGE_KEY as SKILLS_KEY, STORE_MAX_BYTES, bodyProblem, byteSize, descriptionProblem, nameProblem, uniqueName, type Skill } from './skills'
 import { CHATS_KEY, SETTINGS_KEY, asSettings, defaultSettings, settleChats } from './storage'
 import type { Chat, Settings } from './types'
@@ -51,7 +52,7 @@ export interface SavedBackup {
 
 /** Asks where, then writes the backup. Null when cancelled. */
 export async function saveBackup(chats: Chat[], settings: Settings): Promise<SavedBackup | null> {
-  const messages = chats.flatMap((c) => c.messages)
+  const messages = chats.flatMap(allMessages)
   const data = {
     settings: Object.fromEntries(Object.keys(defaultSettings).map((k) => [k, settings[k as keyof Settings]])),
     skills: readJson(SKILLS_KEY) ?? [],
@@ -282,7 +283,7 @@ export async function restoreBackup(file: OpenBackup, take: { settings: boolean;
   const planned = build(null)
   if (!fits(planned.entries)) throw new Error(FULL)
 
-  const messages = planned.incoming.flatMap((c) => c.messages)
+  const messages = planned.incoming.flatMap(allMessages)
   const files = await call<{ attachments: string[]; recordings: string[]; checkpoints: string[] }>('backup_extract', {
     token: file.token,
     attachments: attachmentIds(messages),
@@ -300,7 +301,7 @@ export async function restoreBackup(file: OpenBackup, take: { settings: boolean;
   // The skills and prompts lists read their storage again.
   for (const [key] of next.entries) if (key !== CHATS_KEY && key !== SETTINGS_KEY) window.dispatchEvent(new StorageEvent('storage', { key }))
   // Files only the replaced versions used.
-  releaseFiles(next.current.filter((c) => next.replaced.has(c.id)).flatMap((c) => c.messages), next.chats)
+  releaseFiles(next.current.filter((c) => next.replaced.has(c.id)).flatMap(allMessages), next.chats)
 
   const servers = take.servers && file.servers.some((s) => !s.known) ? await call<string[]>('backup_servers', { token: file.token }) : []
   return { chats: next.incoming.length, servers }

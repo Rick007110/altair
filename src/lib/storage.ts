@@ -60,7 +60,11 @@ function settle(m: Msg): Msg {
 
 /** Chats as they're kept: nothing in them still running. */
 export const settleChats = (chats: Chat[]): Chat[] =>
-  chats.map((c) => ({ ...c, messages: c.messages.map((m) => settle(m.model ? { ...m, model: qualify(m.model) } : m)) }))
+  chats.map((c) => ({
+    ...c,
+    messages: c.messages.map((m) => settle(m.model ? { ...m, model: qualify(m.model) } : m)),
+    queue: Array.isArray(c.queue) && c.queue.length ? c.queue : undefined,
+  }))
 
 /** Saved settings (or a backup's), with a default for whatever is missing or malformed. */
 export function asSettings(parsed: unknown): Settings {
