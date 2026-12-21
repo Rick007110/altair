@@ -13,10 +13,10 @@
   display: flex;
   flex-direction: column;
   border-radius: 22px;
-  background: rgba(13, 17, 28, 0.95);
+  background: rgba(var(--panel), 0.95);
   backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid var(--border-2);
-  box-shadow: 0 30px 90px -30px rgba(0, 0, 0, 0.9), 0 0 60px -30px rgba(124, 220, 255, 0.45);
+  box-shadow: 0 30px 90px -30px rgba(var(--shade), 0.9), 0 0 60px -30px rgba(var(--a1-rgb), 0.45);
 }
 .whatsnew__head {
   display: flex;
@@ -34,7 +34,7 @@
   letter-spacing: -0.02em;
 }
 .whatsnew__head h2 svg {
-  color: rgb(124, 220, 255);
+  color: rgb(var(--a1-rgb));
 }
 .whatsnew__body {
   flex: 1;
@@ -68,7 +68,7 @@
   border-radius: 99px;
   font-size: 11px;
   font-weight: 600;
-  color: #061018;
+  color: light-dark(#ffffff, #061018);
   background: var(--grad);
 }
 .whatsnew__release .md {
@@ -94,7 +94,7 @@
   background: none;
   font: inherit;
   font-size: 12.5px;
-  color: rgb(124, 220, 255);
+  color: rgb(var(--a1-rgb));
   cursor: pointer;
 }
 .update-card__notes:hover {

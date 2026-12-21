@@ -28,7 +28,7 @@
 
 .ctx-meter__track {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.1);
+  stroke: rgba(var(--ink), 0.1);
   stroke-width: 2.4;
 }
 
@@ -44,7 +44,7 @@
 }
 
 .ctx-meter--full .ctx-meter__fill {
-  filter: drop-shadow(0 0 3px rgba(255, 84, 112, 0.55));
+  filter: drop-shadow(0 0 3px rgba(var(--danger-rgb), 0.55));
 }
 
 .ctx-meter__tip {
@@ -61,7 +61,7 @@
   border-radius: 10px;
   border: 1px solid var(--border-2);
   background: var(--surface-solid);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 30px rgba(var(--shade), 0.45);
   font-size: 12px;
   line-height: 1.35;
   color: var(--text-2);
@@ -87,7 +87,7 @@
 }
 
 .ctx-meter:focus-visible {
-  box-shadow: 0 0 0 2px rgba(124, 220, 255, 0.45);
+  box-shadow: 0 0 0 2px rgba(var(--a1-rgb), 0.45);
 }
 
 /* Error card: the server's own words, and the fix buttons. */
@@ -123,7 +123,7 @@
   padding: 8px 10px;
   overflow: hidden;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.25);
+  background: rgba(var(--pit), 0.25);
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.5;
@@ -157,7 +157,7 @@
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
   overflow: hidden;
 }
 
@@ -181,7 +181,7 @@
 }
 
 .search-key__state--on {
-  color: #5ee8a9;
+  color: light-dark(#08704a, #5ee8a9);
 }
 
 .search-key .field-help {

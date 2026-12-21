@@ -8,6 +8,7 @@ import { exportSvg } from './chart/export'
 import { CartesianPlot } from './chart/Cartesian'
 import { PiePlot } from './chart/Pie'
 import { ScatterPlot } from './chart/Scatter'
+import { useLook } from '../../lib/theme'
 import './chart/chart.css'
 
 /** A ```chart block: tolerant JSON in, a hand-drawn animated SVG chart out. */
@@ -62,6 +63,8 @@ function summarize(spec: ChartSpec): string {
 const noFx = () => typeof document !== 'undefined' && !!document.querySelector('.no-fx')
 
 function ChartView({ spec, animate, expanded, setDownload }: { spec: ChartSpec; animate: boolean; expanded: boolean; setDownload: VisualProps['setDownload'] }) {
+  // Drawn again in the other colors when the theme changes (chart/common.ts).
+  useLook()
   const reduce = !!useReducedMotion()
   const entrance = useRef(animate && !reduce && !noFx()).current
   const [intro, setIntro] = useState(entrance)

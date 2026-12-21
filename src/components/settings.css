@@ -16,10 +16,10 @@
   grid-template-columns: 220px 1fr;
   border-radius: 24px;
   overflow: hidden;
-  background: rgba(13, 17, 28, 0.94);
+  background: rgba(var(--panel), 0.94);
   backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid var(--border-2);
-  box-shadow: 0 40px 120px -40px rgba(0, 0, 0, 0.95), 0 0 80px -40px rgba(124, 220, 255, 0.35);
+  box-shadow: 0 40px 120px -40px rgba(var(--shade), 0.95), 0 0 80px -40px rgba(var(--a1-rgb), 0.35);
 }
 
 /* ---------- Category list ---------- */
@@ -29,7 +29,7 @@
   gap: 14px;
   padding: 20px 12px;
   border-right: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(var(--ink), 0.02);
   overflow-y: auto;
 }
 
@@ -68,7 +68,7 @@
 
 .settings__tab:hover {
   color: var(--text-2);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
 }
 
 .settings__tab.is-on {
@@ -88,8 +88,8 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(100deg, rgba(124, 220, 255, 0.14), rgba(125, 107, 255, 0.08));
-  box-shadow: inset 0 0 0 1px rgba(124, 220, 255, 0.22);
+  background: linear-gradient(100deg, rgba(var(--a1-rgb), 0.14), rgba(var(--a3-rgb), 0.08));
+  box-shadow: inset 0 0 0 1px rgba(var(--a1-rgb), 0.22);
 }
 
 .settings__tab-dot {
@@ -99,7 +99,7 @@
   height: 7px;
   border-radius: 50%;
   background: var(--a4);
-  box-shadow: 0 0 10px rgba(255, 207, 112, 0.7);
+  box-shadow: 0 0 10px rgba(var(--a4-rgb), 0.7);
 }
 
 /* ---------- Page ---------- */
@@ -150,7 +150,7 @@
   padding: 16px 18px;
   border-radius: 16px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
 }
 
 .set-card__title {
@@ -191,7 +191,7 @@
   height: 34px;
   border-radius: 10px;
   color: var(--a1);
-  background: rgba(124, 220, 255, 0.1);
+  background: rgba(var(--a1-rgb), 0.1);
 }
 
 .set-row__text {
@@ -221,8 +221,8 @@
   gap: 10px;
   padding: 10px 12px 10px 14px;
   border-radius: 14px;
-  border: 1px solid rgba(255, 207, 112, 0.3);
-  background: rgba(255, 207, 112, 0.07);
+  border: 1px solid rgba(var(--a4-rgb), 0.3);
+  background: rgba(var(--a4-rgb), 0.07);
   font-size: 13px;
   color: var(--text-2);
 }
@@ -252,7 +252,7 @@
 }
 
 .tool-tile {
-  --tone: 196, 193, 212;
+  --tone: var(--neutral);
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -262,7 +262,7 @@
   padding: 10px 34px 10px 10px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(var(--ink), 0.02);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -272,16 +272,16 @@
 
 .tool-tile:hover:not(:disabled) {
   border-color: var(--border-2);
-  background: rgba(255, 255, 255, 0.045);
+  background: rgba(var(--ink), 0.045);
 }
 
 .tool-tile.is-on {
   border-color: rgba(var(--tone), 0.3);
-  background: linear-gradient(110deg, rgba(var(--tone), 0.1), rgba(255, 255, 255, 0.015) 70%);
+  background: linear-gradient(110deg, rgba(var(--tone), 0.1), rgba(var(--ink), 0.015) 70%);
 }
 
 .tool-tile:focus-visible {
-  outline: 2px solid rgba(124, 220, 255, 0.7);
+  outline: 2px solid rgba(var(--a1-rgb), 0.7);
   outline-offset: 2px;
 }
 
@@ -298,7 +298,7 @@
   height: 30px;
   border-radius: 9px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--ink), 0.05);
   transition: color 0.25s, background-color 0.25s, box-shadow 0.25s;
 }
 
@@ -347,7 +347,7 @@
 .tool-tile.is-on .tool-tile__check {
   border-color: transparent;
   background: rgb(var(--tone));
-  color: #0a0e18;
+  color: light-dark(#ffffff, #0a0e18);
 }
 
 .tool-tile__check > span {
@@ -381,7 +381,7 @@
   flex-direction: column;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(var(--ink), 0.03);
 }
 
 .set-stat__value {

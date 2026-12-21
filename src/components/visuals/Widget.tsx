@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import type { VisualProps } from './types'
+import { getLook, useLook, type Look } from '../../lib/theme'
 import './widget.css'
 
 /**
@@ -18,13 +19,22 @@ const DENY =
 const MIN_H = 80
 const MAX_H = 640
 
+/** The app's colors, by theme. They're in a style element of their own, so a switch can swap them while the widget runs. */
+const COLORS: Record<Look, string> = {
+  dark: `:root{--bg:#080b15;--text:#eaf0fa;--text-2:#c0c9db;--muted:#8792a9;--border:rgba(255,255,255,.1);--surface:rgba(255,255,255,.04);
+--ember:#7cdcff;--pink:#4d8dff;--violet:#7d6bff;--teal:#ffcf70;
+--hover:rgba(255,255,255,.08);--edge:rgba(255,255,255,.2);--rail:rgba(255,255,255,.12);--glow:rgba(124,220,255,.45);color-scheme:dark}`,
+  light: `:root{--bg:#f8fbfe;--text:#12233d;--text-2:#3b4d6a;--muted:#46566f;--border:rgba(20,54,108,.16);--surface:#fff;
+--ember:#04699a;--pink:#1d57cf;--violet:#5743cf;--teal:#865800;
+--hover:rgba(20,54,108,.06);--edge:rgba(20,54,108,.3);--rail:rgba(20,54,108,.16);--glow:rgba(4,116,170,.3);color-scheme:light}`,
+}
+
 /** Looks at home without trying: app colors and fonts, and calm defaults for controls. Zero specificity, so the widget's own CSS wins. */
 const BASE_CSS = `
-:root{--bg:#080b15;--text:#eaf0fa;--text-2:#c0c9db;--muted:#8792a9;--border:rgba(255,255,255,.1);--surface:rgba(255,255,255,.04);
---ember:#7cdcff;--pink:#4d8dff;--violet:#7d6bff;--teal:#ffcf70;--accent:var(--ember);--radius:12px;
+:root{--accent:var(--ember);--radius:12px;
 --font-body:'Manrope Variable','Manrope','Segoe UI',system-ui,-apple-system,sans-serif;
 --font-display:'Bricolage Grotesque Variable','Bricolage Grotesque','Segoe UI',system-ui,sans-serif;
---font-mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,Consolas,monospace;color-scheme:dark}
+--font-mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,Consolas,monospace}
 :where(*,*::before,*::after){box-sizing:border-box}
 :where(html){color:var(--text);font:15px/1.55 var(--font-body);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
 /* On body, not html, so a widget's own body background fills the whole frame (it spreads to the canvas). */
@@ -34,15 +44,15 @@ const BASE_CSS = `
 :where(a){color:var(--teal)}
 :where(code,pre,kbd){font-family:var(--font-mono);font-size:.92em}
 :where(button){font:inherit;font-weight:600;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 14px;cursor:pointer;transition:background .15s,border-color .15s,transform .12s}
-:where(button:hover){background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.2)}
+:where(button:hover){background:var(--hover);border-color:var(--edge)}
 :where(button:active){transform:scale(.97)}
 :where(button:disabled){opacity:.45;cursor:default;transform:none}
-:where(input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=color]),select,textarea){font:inherit;color:var(--text);background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:10px;padding:8px 10px;transition:border-color .15s,background .15s}
+:where(input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=color]),select,textarea){font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px;transition:border-color .15s,background .15s}
 :where(input:focus,select:focus,textarea:focus){outline:none;border-color:rgba(125,107,255,.7);background:rgba(125,107,255,.06)}
 :where(button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--violet);outline-offset:2px}
 :where(input[type=checkbox],input[type=radio]){accent-color:var(--ember);width:16px;height:16px}
-:where(input[type=range]){-webkit-appearance:none;appearance:none;width:100%;height:6px;margin:10px 0;border-radius:99px;background:rgba(255,255,255,.12);cursor:pointer}
-:where(input[type=range])::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--ember);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--ember),0 4px 14px rgba(124,220,255,.45);transition:transform .15s}
+:where(input[type=range]){-webkit-appearance:none;appearance:none;width:100%;height:6px;margin:10px 0;border-radius:99px;background:var(--rail);cursor:pointer}
+:where(input[type=range])::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--ember);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--ember),0 4px 14px var(--glow);transition:transform .15s}
 :where(input[type=range]):active::-webkit-slider-thumb{transform:scale(1.15)}
 :where(input[type=range])::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--ember);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--ember)}
 :where(table){border-collapse:collapse;width:100%}
@@ -77,6 +87,12 @@ if(document.fonts&&document.fonts.ready)document.fonts.ready.then(schedule);
 setTimeout(schedule,250);setTimeout(schedule,1000);
 })();`
 
+/** Swaps the colors when the app's theme changes. Only the app itself can ask, and only for one of its two themes. */
+const THEMER = `(function(){var c=${JSON.stringify(COLORS)};
+window.addEventListener('message',function(e){var k=e.source===window.parent&&e.data&&e.data.altairLook,s=document.getElementById('altair-colors');
+if(s&&(k==='dark'||k==='light')&&s.textContent!==c[k])s.textContent=c[k]});
+})();`
+
 /**
  * The desktop app's webview puts Tauri's bridge (`__TAURI_INTERNALS__`, `chrome.webview`) into
  * every frame, this one too. It can't reach the app from here: wry only listens to messages from
@@ -96,12 +112,12 @@ try{if(w.chrome){try{delete w.chrome.webview}catch(e){}try{Object.defineProperty
  * widget's markup is parsed. The widget follows as-is: a fragment lands in the body, and a full
  * document's own `<html>`, `<head>` and `<body>` tags merge into ours (the HTML parser does that).
  */
-function buildDoc(source: string) {
+function buildDoc(source: string, look: Look) {
   return (
     '<!DOCTYPE html><html><head>' +
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-    `<script>${STRIP}</script><style>${BASE_CSS}</style><script>${HELPER}</script>` +
+    `<script>${STRIP}</script><style id="altair-colors">${COLORS[look]}</style><style>${BASE_CSS}</style><script>${HELPER}${THEMER}</script>` +
     source.replace(/^\s*<!doctype[^>]*>/i, '')
   )
 }
@@ -130,7 +146,9 @@ const MAX_RESETS = 3
 export default function Widget({ source, animate, expanded, onError, setDownload }: VisualProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const wrap = useRef<HTMLDivElement>(null)
-  const doc = useMemo(() => buildDoc(source), [source])
+  // Built once in the look of that moment: a new document would restart the widget. Later switches are sent in.
+  const doc = useMemo(() => buildDoc(source, getLook()), [source])
+  const look = useLook()
   const [height, setHeight] = useState<number | null>(null)
   const [ready, setReady] = useState(false)
   const reduce = useReducedMotion()
@@ -145,7 +163,11 @@ export default function Widget({ source, animate, expanded, onError, setDownload
   // Before the frame exists, so its very first navigation is already covered.
   if (typeof document !== 'undefined') guardFrames()
 
+  const dress = () => frame.current?.contentWindow?.postMessage({ altairLook: getLook() }, '*')
+  useEffect(() => void dress(), [look])
+
   const onLoad = () => {
+    dress()
     loads.current += 1
     // The first load is our document; any later one means the frame went somewhere else.
     if (loads.current === 1) return

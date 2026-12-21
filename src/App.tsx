@@ -40,6 +40,9 @@ import { projectInstructions } from './lib/projectInstructions'
 import { chatToMarkdown } from './lib/exportChat'
 import { exportMarkdownFile, onFileSaved } from './lib/exportFile'
 import { requestSearchFocus } from './components/Sidebar'
+import { useTheme } from './lib/theme'
+import { useShortcut } from './lib/shortcut'
+import { notifyApproval, notifyReplyEnd, useNotificationClicks } from './lib/notify'
 
 type Status = 'loading' | 'ok' | 'nokey' | 'badkey'
 type Toast = { id: string; text: string }
@@ -196,6 +199,21 @@ export default function App() {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSettingsOpen(true)
   }, [])
+
+  /* ---------- desktop: theme, global shortcut, notifications ---------- */
+  useTheme(settings.theme)
+  useShortcut(settings.shortcut, () => {
+    // With a dialog open, the keys stay there.
+    if (!document.querySelector('[aria-modal="true"]')) composer.current?.focus()
+  })
+  useNotificationClicks((chatId) => {
+    if (!chatsRef.current.some((c) => c.id === chatId)) return
+    setSettingsOpen(false)
+    setSkillsOpen(false)
+    setActiveId(chatId)
+  })
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
 
   const activeChat = chats.find((c) => c.id === activeId) ?? null
   const preview = activeChat ? activeChat.preview : pendingPreview
@@ -515,6 +533,7 @@ export default function App() {
   /** `workspace`: passed in because a chat created this instant isn't in `chatsRef` yet. */
   const run = async (chatId: string, history: Msg[], msgId: string, workspace?: string, preview?: ChatPreview) => {
     const ac = new AbortController()
+    let failed = false
     abortRef.current = ac
     setStreaming({ chatId, msgId })
 
@@ -818,6 +837,7 @@ export default function App() {
                 showRuns()
                 const isFile = info.kind === 'file'
                 if (isFile) waitingFiles.add(r.id)
+                notifyApproval({ chatId, msgId, settings: settingsRef.current, title: chatsRef.current.find((c) => c.id === chatId)?.title })
                 const d = await requestApproval(r.id, info, ac.signal)
                 waitingFiles.delete(r.id)
                 waited += performance.now() - w0
@@ -931,11 +951,21 @@ export default function App() {
         // Local servers' known errors come reworded, with the server's own words as `detail`.
         const { detail, code } = e instanceof ApiError ? e : { detail: undefined, code: undefined }
         patchMsg(chatId, msgId, { ...done, error: message, ...(detail ? { errorDetail: detail } : {}), ...(code ? { errorCode: code } : {}) })
+        failed = true
         toast(message)
       }
     } finally {
       abortRef.current = null
       setStreaming(null)
+      void notifyReplyEnd({
+        chatId,
+        msgId,
+        stopped: ac.signal.aborted,
+        failed,
+        settings: settingsRef.current,
+        title: () => chatsRef.current.find((c) => c.id === chatId)?.title,
+        busy: () => streamingRef.current?.chatId === chatId,
+      })
     }
   }
 

@@ -66,8 +66,8 @@
   touch-action: none;
   user-select: none;
   background:
-    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.055) 1px, transparent 0) 0 0 / 22px 22px,
-    radial-gradient(ellipse at 50% 40%, rgba(125, 107, 255, 0.06), transparent 70%);
+    radial-gradient(circle at 1px 1px, rgba(var(--ink), 0.055) 1px, transparent 0) 0 0 / 22px 22px,
+    radial-gradient(ellipse at 50% 40%, rgba(var(--a3-rgb), 0.06), transparent 70%);
 }
 .diagram__stage:active {
   cursor: grabbing;
@@ -99,9 +99,9 @@
   padding: 4px;
   border: 1px solid var(--border-2);
   border-radius: 12px;
-  background: rgba(13, 17, 27, 0.82);
+  background: light-dark(rgba(253, 254, 255, 0.82), rgba(13, 17, 27, 0.82));
   backdrop-filter: blur(12px);
-  box-shadow: 0 14px 40px -16px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 14px 40px -16px rgba(var(--shade), 0.9);
 }
 .diagram__zoom {
   min-width: 46px;
@@ -131,7 +131,7 @@
   cursor: pointer;
   transition: color 0.2s, background 0.2s;
 }
-.diagram__png:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.diagram__png:hover { color: var(--text); background: rgba(var(--ink), 0.06); }
 .diagram__png:disabled { opacity: 0.5; cursor: progress; }
 
 .diagram__hint {

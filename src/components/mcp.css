@@ -21,7 +21,7 @@
 
 /* ---------- settings ---------- */
 .mcp {
-  --mcp: 167, 139, 250;
+  --mcp: var(--mcp-rgb);
   min-width: 0;
 }
 
@@ -67,7 +67,7 @@
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid var(--border-2);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
   color: var(--text-2);
   font-size: 12.5px;
   font-weight: 650;
@@ -76,7 +76,7 @@
 
 .mcp-btn:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--ink), 0.08);
 }
 
 .mcp-btn:active:not(:disabled) {
@@ -89,15 +89,15 @@
 }
 
 .mcp-btn--primary {
-  color: #0d0821;
+  color: light-dark(#ffffff, #0d0821);
   border-color: transparent;
-  background: linear-gradient(120deg, #c4b5fd, rgb(var(--mcp)) 55%, #7d6bff);
-  box-shadow: 0 6px 20px -10px rgba(var(--mcp), 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  background: linear-gradient(120deg, light-dark(#8a6ce0, #c4b5fd), rgb(var(--mcp)) 55%, #7d6bff);
+  box-shadow: 0 6px 20px -10px rgba(var(--mcp), 0.9), inset 0 1px 0 rgba(var(--glint), 0.35);
 }
 
 .mcp-btn--primary:hover:not(:disabled) {
-  color: #0d0821;
-  background: linear-gradient(120deg, #d6cbff, #b49dff 55%, #8f7fff);
+  color: light-dark(#ffffff, #0d0821);
+  background: linear-gradient(120deg, light-dark(#7a5ad8, #d6cbff), light-dark(#6340cc, #b49dff) 55%, light-dark(#4b38c0, #8f7fff));
 }
 
 .mcp-btn--on {
@@ -120,14 +120,14 @@
 }
 
 .mcp-btn--danger:hover:not(:disabled) {
-  color: #ffd0d8;
-  border-color: rgba(255, 84, 112, 0.45);
-  background: rgba(255, 84, 112, 0.1);
+  color: light-dark(#8f1230, #ffd0d8);
+  border-color: rgba(var(--danger-rgb), 0.45);
+  background: rgba(var(--danger-rgb), 0.1);
 }
 
 .mcp-btn--confirm,
 .mcp-btn--confirm:hover:not(:disabled) {
-  color: #fff;
+  color: var(--on-accent);
   border-color: transparent;
   background: var(--danger);
 }
@@ -141,19 +141,19 @@
   border-radius: 8px;
   color: var(--muted);
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(var(--ink), 0.03);
   transition: color 0.2s, background-color 0.2s, border-color 0.2s;
 }
 
 .mcp-icon-btn:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(var(--ink), 0.07);
 }
 
 .mcp-icon-btn--on {
   color: var(--a4);
-  border-color: rgba(255, 207, 112, 0.4);
-  background: rgba(255, 207, 112, 0.08);
+  border-color: rgba(var(--a4-rgb), 0.4);
+  background: rgba(var(--a4-rgb), 0.08);
 }
 
 .mcp-chip {
@@ -167,13 +167,13 @@
   font-weight: 700;
   letter-spacing: 0.03em;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(var(--ink), 0.06);
   vertical-align: 1px;
 }
 
 .mcp-chip--read {
-  color: #8ee6b4;
-  background: rgba(80, 220, 150, 0.1);
+  color: light-dark(#08704a, #8ee6b4);
+  background: light-dark(rgba(13, 138, 88, 0.1), rgba(80, 220, 150, 0.1));
 }
 
 /* one server */
@@ -182,14 +182,14 @@
   padding: 10px 11px;
   border-radius: 13px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
   transition: border-color 0.3s, background-color 0.3s;
 }
 
 .mcp-server--connected {
   --state: 80, 220, 150;
   border-color: rgba(var(--mcp), 0.22);
-  background: linear-gradient(100deg, rgba(var(--mcp), 0.07), rgba(255, 255, 255, 0.015) 60%);
+  background: linear-gradient(100deg, rgba(var(--mcp), 0.07), rgba(var(--ink), 0.015) 60%);
 }
 
 .mcp-server--starting {
@@ -198,7 +198,7 @@
 
 .mcp-server--error {
   --state: 255, 84, 112;
-  border-color: rgba(255, 84, 112, 0.25);
+  border-color: rgba(var(--danger-rgb), 0.25);
 }
 
 .mcp-server--disabled {
@@ -298,9 +298,9 @@
   border-radius: 9px;
   font-size: 12px;
   line-height: 1.45;
-  color: #ffc2cd;
-  background: rgba(255, 84, 112, 0.08);
-  border: 1px solid rgba(255, 84, 112, 0.2);
+  color: light-dark(#8f1230, #ffc2cd);
+  background: rgba(var(--danger-rgb), 0.08);
+  border: 1px solid rgba(var(--danger-rgb), 0.2);
   word-break: break-word;
 }
 
@@ -339,7 +339,7 @@
   overflow: auto;
   padding: 9px 11px;
   border-radius: 9px;
-  background: rgba(0, 0, 0, 0.3);
+  background: rgba(var(--pit), 0.3);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -366,7 +366,7 @@
   padding: 7px 9px;
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(var(--ink), 0.02);
   transition: border-color 0.3s, background-color 0.3s;
 }
 
@@ -421,7 +421,7 @@
   padding: 12px;
   border-radius: 13px;
   border: 1px solid rgba(var(--mcp), 0.3);
-  background: linear-gradient(160deg, rgba(var(--mcp), 0.07), rgba(255, 255, 255, 0.015));
+  background: linear-gradient(160deg, rgba(var(--mcp), 0.07), rgba(var(--ink), 0.015));
 }
 
 .mcp__list .mcp-form {
@@ -472,7 +472,7 @@
 .mcp-form__error {
   margin: 0;
   font-size: 12px;
-  color: #ff9db0;
+  color: light-dark(#b0183c, #ff9db0);
 }
 
 .mcp-form__buttons {
@@ -500,7 +500,7 @@
   padding: 7px 10px;
   border-radius: 9px;
   border: 1px solid var(--border-2);
-  background: rgba(0, 0, 0, 0.18);
+  background: rgba(var(--pit), 0.18);
   color: var(--text);
   font: inherit;
   font-size: 13px;
@@ -521,7 +521,7 @@
 }
 
 .mcp-input::placeholder {
-  color: rgba(135, 146, 169, 0.6);
+  color: light-dark(#5b6d88, rgba(var(--muted-rgb), 0.6));
 }
 
 .mcp-vars {

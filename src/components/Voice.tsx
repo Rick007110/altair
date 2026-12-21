@@ -91,10 +91,12 @@ export function VoiceWave({
     let bins: Uint8Array<ArrayBuffer> | null = null
     let frame = 0
     const grad = ctx.createLinearGradient(0, 0, w, 0)
-    grad.addColorStop(0, '#7cdcff')
-    grad.addColorStop(0.35, '#4d8dff')
-    grad.addColorStop(0.7, '#7d6bff')
-    grad.addColorStop(1, '#ffcf70')
+    const css = getComputedStyle(c)
+    const color = (name: string) => css.getPropertyValue(name).trim()
+    grad.addColorStop(0, color('--a1'))
+    grad.addColorStop(0.35, color('--a2'))
+    grad.addColorStop(0.7, color('--a3'))
+    grad.addColorStop(1, color('--a4'))
 
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw)

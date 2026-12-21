@@ -35,6 +35,7 @@ import { openWhatsNew } from '../lib/changelog'
 import { attachmentsUsage, recordingsUsage } from '../lib/api'
 import { formatBytes } from '../lib/attachments'
 import { CheckpointUsage } from './Changes'
+import { NotificationsCard, ShortcutCard, ThemeCard } from './DesktopSettings'
 import './workspace.css'
 import './settings.css'
 
@@ -198,6 +199,7 @@ export function SettingsPanel(props: Props) {
                 variants={{ show: { transition: { staggerChildren: 0.05 } } }}
               >
                 {cat === 'assistant' && <AssistantPage settings={settings} set={set} />}
+                {cat === 'appearance' && <ThemeCard settings={settings} set={set} />}
                 {cat === 'appearance' && (
                   <Card>
                     <Row icon={Sparkles} title="Background effects" help="Aurora, spotlight and grain. Off is calmer and lighter on the battery.">
@@ -259,7 +261,7 @@ export function SettingsPanel(props: Props) {
 const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 320, damping: 30 } } } as const
 
 /** A group of settings on one surface. */
-function Card({ title, help, children }: { title?: string; help?: string; children: React.ReactNode }) {
+export function Card({ title, help, children }: { title?: string; help?: string; children: React.ReactNode }) {
   return (
     <motion.section className="set-card" variants={item}>
       {title && <h4 className="set-card__title">{title}</h4>}
@@ -270,7 +272,7 @@ function Card({ title, help, children }: { title?: string; help?: string; childr
 }
 
 /** One setting: icon, name and help on the left, its control on the right. */
-function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: string; help?: React.ReactNode; children: React.ReactNode }) {
+export function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: string; help?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="set-row">
       {Icon && (
@@ -287,7 +289,7 @@ function Row({ icon: Icon, title, help, children }: { icon?: LucideIcon; title: 
   )
 }
 
-function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
+export function Switch({ on, label, onToggle, small }: { on: boolean; label: string; onToggle: () => void; small?: boolean }) {
   return (
     <button className={`switch ${on ? 'switch--on' : ''} ${small ? 'switch--sm' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle}>
       <motion.span layout className="switch__knob" transition={{ type: 'spring', stiffness: 700, damping: 30 }} />
@@ -330,7 +332,7 @@ function AssistantPage({ settings, set }: { settings: Settings; set: <K extends 
                 <label className="field-label" htmlFor="temp">
                   <Thermometer size={15} /> Temperature
                 </label>
-                <motion.span key={settings.temperature} className="temp-val" initial={{ scale: 1.3, color: '#7cdcff' }} animate={{ scale: 1, color: '#eaf0fa' }}>
+                <motion.span key={settings.temperature} className="temp-val" initial={{ scale: 1.3, color: 'var(--a1)' }} animate={{ scale: 1, color: 'var(--text)' }}>
                   {settings.temperature.toFixed(1)}
                 </motion.span>
               </div>
@@ -355,6 +357,8 @@ function AssistantPage({ settings, set }: { settings: Settings; set: <K extends 
           )}
         </AnimatePresence>
       </Card>
+      <NotificationsCard settings={settings} set={set} />
+      <ShortcutCard settings={settings} set={set} />
     </>
   )
 }

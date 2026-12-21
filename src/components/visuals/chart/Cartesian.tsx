@@ -222,7 +222,7 @@ export function CartesianPlot(p: PlotProps) {
             data-export="skip"
             {...(horizontal ? { x: left, y: -band / 2 + 2, width: plotW, height: Math.max(0, band - 4) } : { x: -band / 2 + 2, y: top, width: Math.max(0, band - 4), height: plotH })}
             rx={7}
-            fill="rgba(255,255,255,0.05)"
+            fill={INK.band}
             initial={{ opacity: 0, [horizontal ? 'y' : 'x']: pos(ai) }}
             animate={{ opacity: 1, [horizontal ? 'y' : 'x']: pos(ai) }}
             exit={{ opacity: 0 }}

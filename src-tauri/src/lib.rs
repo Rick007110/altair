@@ -9,6 +9,7 @@ mod audit;
 mod checkpoints;
 mod claude;
 mod commands;
+mod desktop;
 mod devtools;
 mod export;
 mod git;
@@ -670,6 +671,9 @@ pub fn run() {
         keyring_core::set_default_store(store);
     }
 
+    let mut context = tauri::generate_context!();
+    let desktop = desktop::prepare(&mut context);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(main) = app.get_window("main") {
@@ -684,6 +688,8 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         // The workspace folder picker (opened from Rust only).
         .plugin(tauri_plugin_dialog::init())
+        // The shortcut that brings Altair up; used from Rust only (desktop.rs).
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
@@ -703,11 +709,15 @@ pub fn run() {
         .manage(recording::Recordings::default())
         .manage(serve::Servers::default())
         .manage(mcp::Mcp::default())
+        .manage(desktop)
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 preview::close(window.app_handle());
                 // The static file servers go with the window (and again on RunEvent::Exit).
                 window.app_handle().state::<serve::Servers>().stop_all();
+            }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+                desktop::seen(window.app_handle());
             }
         })
         .setup(|app| {
@@ -724,6 +734,7 @@ pub fn run() {
                 mcp.load(app.handle().clone(), dir.join("mcp.json"));
                 tauri::async_runtime::spawn(async move { mcp.start_all() });
             }
+            desktop::setup(app.handle());
             // Safety net: never leave the user staring at the splash forever.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -751,6 +762,9 @@ pub fn run() {
                 search::clear_search_key,
                 transcribe,
                 app_ready,
+                desktop::set_theme,
+                desktop::set_shortcut,
+                desktop::notify,
                 attachments::save_attachment,
                 attachments::read_attachment,
                 attachments::delete_attachments,
@@ -836,7 +850,7 @@ pub fn run() {
                 commands(invoke)
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Altair")
         .run(|app, event| {
             // Commands started from chats don't outlive the app. The job object in `Processes`

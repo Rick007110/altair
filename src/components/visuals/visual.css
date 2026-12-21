@@ -3,8 +3,8 @@
   margin: 14px 0;
   border-radius: var(--radius);
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01)), #080b15;
-  box-shadow: 0 16px 40px -22px rgba(0, 0, 0, 0.85);
+  background: linear-gradient(180deg, rgba(var(--ink), 0.03), rgba(var(--ink), 0.01)), var(--inset);
+  box-shadow: 0 16px 40px -22px rgba(var(--shade), 0.85);
   overflow: hidden;
 }
 
@@ -15,7 +15,7 @@
   gap: 8px;
   padding: 4px 6px 4px 12px;
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(var(--ink), 0.03);
 }
 
 .visual__label {
@@ -51,8 +51,8 @@
   cursor: pointer;
   transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
-.visual__toggle:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
-.visual__toggle.is-on { color: var(--text); border-color: var(--border-2); background: rgba(255, 255, 255, 0.06); }
+.visual__toggle:hover { color: var(--text); background: rgba(var(--ink), 0.05); }
+.visual__toggle.is-on { color: var(--text); border-color: var(--border-2); background: rgba(var(--ink), 0.06); }
 
 .visual__body {
   position: relative;
@@ -80,7 +80,7 @@
   min-height: 140px;
   color: var(--muted);
   font-size: 13px;
-  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.05) 50%, transparent 70%) 0 0 / 220% 100%;
+  background: linear-gradient(100deg, transparent 30%, rgba(var(--ink), 0.05) 50%, transparent 70%) 0 0 / 220% 100%;
   animation: visual-shimmer 1.6s linear infinite;
 }
 .visual__pending-icon {
@@ -100,9 +100,9 @@
   gap: 7px;
   padding: 9px 14px;
   font-size: 12.5px;
-  color: rgb(232, 160, 82);
-  background: rgba(232, 160, 82, 0.07);
-  border-bottom: 1px solid rgba(232, 160, 82, 0.15);
+  color: light-dark(rgb(158, 90, 8), rgb(232, 160, 82));
+  background: light-dark(rgba(158, 90, 8, 0.07), rgba(232, 160, 82, 0.07));
+  border-bottom: 1px solid light-dark(rgba(158, 90, 8, 0.15), rgba(232, 160, 82, 0.15));
 }
 
 /* Enlarged view */
@@ -113,7 +113,7 @@
   display: grid;
   place-items: center;
   padding: 4vh 4vw;
-  background: rgba(3, 5, 10, 0.7);
+  background: light-dark(rgba(150, 170, 198, 0.5), rgba(3, 5, 10, 0.7));
   backdrop-filter: blur(10px);
 }
 .visual-overlay__panel {
@@ -123,8 +123,8 @@
   height: min(860px, 100%);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-2);
-  background: #080b15;
-  box-shadow: 0 40px 120px -30px rgba(0, 0, 0, 0.9);
+  background: var(--inset);
+  box-shadow: 0 40px 120px -30px rgba(var(--shade), 0.9);
   overflow: hidden;
 }
 .visual__body--big {
