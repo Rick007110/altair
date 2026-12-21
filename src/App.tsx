@@ -2,26 +2,30 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { ArrowDown, MonitorSmartphone, PanelLeft, Settings2, Sparkles, SquarePen, X } from 'lucide-react'
 import { WindowControls } from './components/WindowControls'
-import { ApiError, appReady, deleteRecordings, getModels, getProviders, previewState, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
+import { ApiError, appReady, getModels, getProviders, previewState, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
 import { addUsage } from './lib/cost'
 import { pdfNotes } from './lib/pdf'
 import { setSpeechPrefs } from './lib/speech'
 import { ChatCost } from './components/Usage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
+import type { RestoreHost } from './lib/backup'
+import { branchChat, editImpact, keepSummary, releaseFiles } from './lib/branch'
+import { fitSummarized, fromMessage, planSummary, summarize } from './lib/summary'
 import { activeTools, runTool, toolByName, type ShownPreview, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { withMcpLine } from './lib/mcp'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
 import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type PageError, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun, type Usage } from './lib/types'
-import { attachmentIds, buildParts, recordingIds, removeAttachments } from './lib/attachments'
-import { forgetClips, recordingParts } from './lib/recording'
+import { buildParts, removeAttachments } from './lib/attachments'
+import { recordingParts } from './lib/recording'
 import { Background } from './components/Background'
 import { Sidebar } from './components/Sidebar'
 import { ModelPicker } from './components/ModelPicker'
 import { SettingsPanel, nextSettingsPage } from './components/SettingsPanel'
 import { EmptyState } from './components/EmptyState'
 import { Message } from './components/Message'
+import { BranchBanner, type MessageActions } from './components/MessageActions'
 import { VISUALS_HINT } from './lib/visualsHint'
 import { findSkill, getSkills, skillTurnMessage, skillsSystemMessage } from './lib/skills'
 import { SkillsPanel } from './components/skills/SkillsPanel'
@@ -29,14 +33,14 @@ import { UpdateCard } from './components/UpdateCard'
 import { WhatsNew } from './components/WhatsNew'
 import { Composer, type ComposerHandle } from './components/Composer'
 import { ChatContextMeter } from './components/ContextMeter'
-import { liveContext, pdfRoomFor } from './lib/context'
+import { contextLimit, liveContext, pdfRoomFor } from './lib/context'
 import { SetupScreen } from './components/SetupScreen'
 import { Orb } from './components/Orb'
 import { WorkspaceChip, folderName } from './components/WorkspaceChip'
 import { ProcessesButton, refreshProcesses } from './components/Processes'
 import { ChangesButton, useCheckpointUpdater } from './components/Changes'
 import { SETTINGS_EVENT } from './lib/github'
-import { checkpointIds, newCheckpointId, removeCheckpoints } from './lib/changes'
+import { newCheckpointId } from './lib/changes'
 import { PreviewPanel } from './components/canvas/PreviewPanel'
 import { DEVICES, getPreviewLive, lastPreviewUrl, previewSystemLine, waitForPreview } from './lib/preview'
 import { pickName, pickParts } from './lib/picks'
@@ -128,13 +132,6 @@ function recordingLabels(messages: Msg[]) {
   return out
 }
 
-/** Deletes recordings' folders in Rust (errors are ignored: nothing to do about them). */
-function removeRecordings(ids: string[]) {
-  if (!ids.length) return
-  forgetClips(ids)
-  void deleteRecordings(ids).catch(() => {})
-}
-
 /** Said instead of a screenshot from an earlier reply (only the reply that took it sends the picture). */
 const OLD_IMAGE = "[The screenshot isn't repeated here. Take a new one to see the page as it is now.]"
 
@@ -184,7 +181,8 @@ export default function App() {
   const [pendingWorkspace, setPendingWorkspace] = useState<string | undefined>(lastWorkspace)
   /** The preview panel of the next new chat, until its first message creates it. */
   const [pendingPreview, setPendingPreview] = useState<ChatPreview | undefined>(undefined)
-  const [streaming, setStreaming] = useState<{ chatId: string; msgId: string } | null>(null)
+  /** `status`: what the reply is doing before it writes. */
+  const [streaming, setStreaming] = useState<{ chatId: string; msgId: string; status?: string } | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
@@ -411,6 +409,12 @@ export default function App() {
     )
   }, [])
 
+  /** Changes the chats, for callers that need to see the result right away (`chatsRef` follows a render later). */
+  const updateChats = (fn: (cs: Chat[]) => Chat[]) => {
+    chatsRef.current = fn(chatsRef.current)
+    setChats(fn)
+  }
+
   /**
    * Light mode: a model on the user's own PC gets no visuals hint and no tools. Every token of
    * system text is prompt the GPU has to read before the first word of the answer.
@@ -460,13 +464,13 @@ export default function App() {
       if (m.error) return
       if (m.role === 'assistant') {
         // Tool rounds go back as assistant tool calls, each followed by its results.
-        if (m.rounds?.length) for (const r of m.rounds) out.push(...roundToApi(r))
+        if (m.rounds?.length) for (const r of m.rounds) out.push(...roundToApi(r).map((a) => fromMessage(a, m.id)))
         const content = splitThink(m.content).answer
-        if (content.trim()) out.push({ role: 'assistant', content })
+        if (content.trim()) out.push(fromMessage({ role: 'assistant', content }, m.id))
         return
       }
       const content: Content = parts[i] ?? userText(m)
-      if (typeof content === 'string' ? content.trim() : content.length) out.push({ role: 'user', content })
+      if (typeof content === 'string' ? content.trim() : content.length) out.push(fromMessage({ role: 'user', content }, m.id))
     })
     return out
   }
@@ -670,20 +674,55 @@ export default function App() {
     // while the answer's length stays the server's own.
     const ctxWindow = limit ? undefined : liveContext(model)
     let trimmed = 0
+    // The oldest messages, condensed (lib/summary.ts); only while it still matches this history.
+    let summary = settings.summarize ? keepSummary(chatsRef.current.find((c) => c.id === chatId)?.summary, history) : undefined
+    let summarized = 0
+    let summaryFailed = false
 
-    const send = (round: number) => {
+    /** Before the first request: condenses the oldest messages when they no longer fit. Without luck they're left out. */
+    const summarizeOld = async (room: number) => {
+      const plan = settings.summarize && !summaryFailed ? planSummary(base, room, tools, history, summary) : null
+      if (!plan) return
+      const status = (text?: string) => setStreaming((s) => (s?.msgId === msgId ? { chatId, msgId, ...(text ? { status: text } : {}) } : s))
+      status('Summarizing earlier messages…')
+      // The same provider's quick model; the same model on the user's own PC.
+      const by = titleModel(model)
+      const window = by === model ? room : (knownLimit(by) ?? Math.min(32_000, contextLimit(by, models.find((m) => m.id === by)) ?? 16_000))
+      try {
+        const made = await summarize(plan, room, summary, {
+          model: by,
+          window,
+          signal: ac.signal,
+          retry: async (e, attempt) => {
+            const wait = attempt < 3 ? rateWait(e) : null
+            if (wait === null) return false
+            await sleep(Math.ceil(wait * 1000) + 500)
+            return true
+          },
+        })
+        summary = made
+        setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, summary: made } : c)))
+      } catch (e) {
+        if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
+        console.warn("Couldn't summarize the earlier messages:", e)
+        summaryFailed = true
+      } finally {
+        status()
+      }
+    }
+
+    const send = async (round: number) => {
       let messages: ApiMessage[]
       let maxTokens: number | undefined
       if (round === 0) {
-        const fit = limit
-          ? fitToLimit(base, limit, tools)
-          : ctxWindow
-            ? { ...fitToLimit(base, ctxWindow, tools), maxTokens: undefined }
-            : { messages: base, maxTokens: undefined, dropped: 0 }
+        const room = limit ?? ctxWindow
+        if (room) await summarizeOld(room)
+        const fit = room ? fitSummarized(base, room, tools, history, summary) : { messages: base, maxTokens: undefined, dropped: 0, summarized: 0 }
         prefix = fit.messages
         trimmed = fit.dropped
+        summarized = fit.summarized
         messages = prefix
-        maxTokens = fit.maxTokens
+        maxTokens = limit ? fit.maxTokens : undefined
       } else {
         messages = [...prefix, ...extra]
         maxTokens = limit ? answerRoom(messages, limit, tools) : undefined
@@ -981,6 +1020,7 @@ export default function App() {
         thinkMs,
         stats,
         trimmed: trimmed || undefined,
+        summarized: summarized || undefined,
         stop,
         notice: notice ?? result.notice,
       })
@@ -1157,6 +1197,67 @@ export default function App() {
     run(activeChat.id, history, asst.id, activeChat.workspace, activeChat.preview)
   }
 
+  /** Adds a branch and opens it. False when it doesn't fit in the app's storage (then nothing changes). */
+  const openBranch = (chat: Chat) => {
+    if (!saveChats([chat, ...chatsRef.current])) {
+      toast('There is no room for another chat. Delete one first.')
+      return false
+    }
+    updateChats((cs) => [chat, ...cs])
+    setActiveId(chat.id)
+    return true
+  }
+
+  /** What a message can do to the open chat. */
+  const actions: MessageActions = {
+    impact: (msgId) => editImpact(activeChat?.messages ?? [], msgId),
+    summary: () => activeChat?.summary,
+    branch: (msgId) => {
+      const at = activeChat?.messages.findIndex((m) => m.id === msgId) ?? -1
+      if (activeChat && at >= 0) openBranch(branchChat(activeChat, at + 1))
+    },
+    // The edited message is a new one (new id), so a summary that covered it no longer applies.
+    edit: (msgId, text, inBranch) => {
+      const at = activeChat?.messages.findIndex((m) => m.id === msgId) ?? -1
+      if (!activeChat || at < 0 || abortRef.current || !settings.model) return
+      const now = Date.now()
+      const { auto: _, ...old } = activeChat.messages[at]
+      const edited: Msg = { ...old, id: uid(), content: text, createdAt: now }
+      const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
+      if (inBranch) {
+        const start = branchChat(activeChat, at)
+        const history = [...start.messages, edited]
+        if (!openBranch({ ...start, messages: [...history, asst] })) return
+        pinned.current = true
+        return void run(start.id, history, asst.id, start.workspace, start.preview)
+      }
+      const history = [...activeChat.messages.slice(0, at), edited]
+      updateChats((cs) =>
+        cs.map((c) => (c.id === activeChat.id ? { ...c, messages: [...history, asst], summary: keepSummary(c.summary, history), updatedAt: now } : c)),
+      )
+      releaseFiles(activeChat.messages.slice(at), chatsRef.current)
+      pinned.current = true
+      void run(activeChat.id, history, asst.id, activeChat.workspace, activeChat.preview)
+    },
+  }
+  // One object for the app's whole life: messages are memoized and shouldn't redraw with the app.
+  const actionsNow = useRef(actions)
+  actionsNow.current = actions
+  const [stableActions] = useState<MessageActions>(() => ({
+    impact: (id) => actionsNow.current.impact(id),
+    summary: () => actionsNow.current.summary(),
+    branch: (id) => actionsNow.current.branch(id),
+    edit: (id, text, inBranch) => actionsNow.current.edit(id, text, inBranch),
+  }))
+
+  /** What Settings, Data restores a backup into (lib/backup.ts has saved it by then). */
+  const [backupHost] = useState<RestoreHost>(() => ({
+    chats: () => chatsRef.current,
+    settings: () => settingsRef.current,
+    setChats: (next) => updateChats(() => next),
+    setSettings,
+  }))
+
   const stop = () => abortRef.current?.abort()
 
   /** Sets (or with undefined, removes) the folder of the open chat, or of the next new one. */
@@ -1245,7 +1346,8 @@ export default function App() {
       // The thread of the chat being opened (the old one may still be on its way out).
       const thread = document.querySelector<HTMLElement>(`.thread[data-chat="${CSS.escape(chatId)}"]`)
       const idx = chatsRef.current.find((c) => c.id === chatId)?.messages.findIndex((m) => m.id === msgId) ?? -1
-      const el = thread && idx >= 0 ? (thread.children[idx] as HTMLElement | undefined) : undefined
+      // A branch's thread opens with a banner, so count the messages only.
+      const el = thread && idx >= 0 ? thread.querySelectorAll<HTMLElement>(':scope > .msg')[idx] : undefined
       if (!el) {
         if (performance.now() - started < 2500) requestAnimationFrame(tick)
         return
@@ -1298,14 +1400,10 @@ export default function App() {
 
   const deleteChat = (id: string) => {
     if (streaming?.chatId === id) stop()
-    // Its files go with it.
     const gone = chatsRef.current.find((c) => c.id === id)
-    if (gone) {
-      removeAttachments(attachmentIds(gone.messages))
-      removeRecordings(recordingIds(gone.messages))
-      removeCheckpoints(checkpointIds(gone.messages))
-    }
-    setChats((cs) => cs.filter((c) => c.id !== id))
+    updateChats((cs) => cs.filter((c) => c.id !== id))
+    // Its files go with it, except those a branch still uses.
+    if (gone) releaseFiles(gone.messages, chatsRef.current)
     if (id === activeId) setActiveId(null)
   }
 
@@ -1396,6 +1494,7 @@ export default function App() {
                         onNew={newChat}
                         onNewIn={newChatIn}
                         onDelete={deleteChat}
+                        onPin={(id) => setChats((cs) => cs.map((c) => (c.id === id ? { ...c, pinned: c.pinned ? undefined : true } : c)))}
                         onExport={exportChat}
                         onCopy={copyChat}
                         onClose={() => setSidebarOpen(false)}
@@ -1473,6 +1572,17 @@ export default function App() {
                         exit={{ opacity: 0, y: -10 }}
                         transition={{ duration: 0.2 }}
                       >
+                        {activeChat.branch && (
+                          <BranchBanner
+                            branch={activeChat.branch}
+                            original={chats.find((c) => c.id === activeChat.branch?.chatId)}
+                            onOpen={() => {
+                              const from = activeChat.branch!
+                              setActiveId(from.chatId)
+                              if (from.msgId) focusMessage(from.chatId, from.msgId)
+                            }}
+                          />
+                        )}
                         {activeChat.messages.map((m) => (
                           <Message
                             key={m.id}
@@ -1483,6 +1593,9 @@ export default function App() {
                             visuals={settings.visuals}
                             checking={checking === m.id}
                             onFix={m === lastMsg && m.check?.errors.length && !isStreaming ? () => fixNow(m) : undefined}
+                            actions={stableActions}
+                            busy={isStreaming}
+                            status={streaming?.msgId === m.id ? streaming.status : undefined}
                           />
                         ))}
                       </motion.div>
@@ -1581,12 +1694,12 @@ export default function App() {
                     problems={problems}
                     onProvidersChanged={reloadProviders}
                     toast={toast}
+                    backup={backupHost}
+                    replying={isStreaming}
                     onClearAll={() => {
                       stop()
-                      removeAttachments(chatsRef.current.flatMap((c) => attachmentIds(c.messages)))
-                      removeRecordings(chatsRef.current.flatMap((c) => recordingIds(c.messages)))
-                      removeCheckpoints(chatsRef.current.flatMap((c) => checkpointIds(c.messages)))
-                      setChats([])
+                      releaseFiles(chatsRef.current.flatMap((c) => c.messages), [])
+                      updateChats(() => [])
                       setActiveId(null)
                     }}
                   />

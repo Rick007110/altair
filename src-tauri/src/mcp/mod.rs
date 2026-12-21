@@ -610,6 +610,45 @@ impl Mcp {
         Ok(())
     }
 
+    /// The saved servers (a secret's value is always empty in them), for a backup.
+    pub fn configs(&self) -> Vec<ServerConfig> {
+        self.0.configs.lock().unwrap().clone()
+    }
+
+    /// Adds servers from a backup: switched off, without "always allow" and without secret values.
+    /// One whose name is taken, or that isn't valid, is left out. Returns the names added.
+    pub fn add_switched_off(&self, servers: Vec<ServerConfig>) -> ApiResult<Vec<String>> {
+        let mut added = Vec::new();
+        for s in servers {
+            // `validate` wants a value for every secret, and never keeps it.
+            let filled = |vars: Vec<Var>| vars.into_iter().map(|v| if v.secret { Var { value: "x".into(), ..v } } else { v }).collect();
+            let input = ServerInput {
+                id: None,
+                name: s.name,
+                kind: s.kind,
+                enabled: Some(false),
+                command: s.command,
+                args: s.args,
+                cwd: s.cwd,
+                env: filled(s.env),
+                url: s.url,
+                headers: filled(s.headers),
+                init_timeout: s.init_timeout,
+                call_timeout: s.call_timeout,
+            };
+            let id = new_id()?;
+            let mut configs = self.0.configs.lock().unwrap();
+            let Ok(cfg) = validate(&input, &id, &configs, None) else { continue };
+            added.push(cfg.name.clone());
+            configs.push(ServerConfig { tools_off: s.tools_off, ..cfg });
+        }
+        if !added.is_empty() {
+            self.save()?;
+            self.emit();
+        }
+        Ok(added)
+    }
+
     fn update(&self, id: &str, f: impl FnOnce(&mut ServerConfig)) -> ApiResult<()> {
         {
             let mut configs = self.0.configs.lock().unwrap();
@@ -790,7 +829,7 @@ fn validate(input: &ServerInput, id: &str, all: &[ServerConfig], old: Option<&Se
 }
 
 /// A name that suggests the value is a secret (API keys, tokens, passwords, Authorization).
-fn looks_secret(name: &str) -> bool {
+pub(crate) fn looks_secret(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     n == "AUTHORIZATION" || ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "_PAT", "AUTH"].iter().any(|w| n.contains(w))
 }

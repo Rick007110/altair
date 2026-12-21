@@ -47,6 +47,14 @@ function commit(next: SavedPrompt[]): boolean {
   return true
 }
 
+// Restoring a backup (or another window) changed the prompts.
+if (typeof window !== 'undefined')
+  window.addEventListener('storage', (e) => {
+    if (e.key !== PROMPTS_KEY) return
+    prompts = load()
+    listeners.forEach((l) => l())
+  })
+
 const subscribe = (l: () => void) => {
   listeners.add(l)
   return () => {

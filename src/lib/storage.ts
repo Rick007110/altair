@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { EFFORTS, type Chat, type Msg, type Settings, type ToolSettings } from './types'
 import { qualify, splitModelId } from './providers'
 
-const CHATS_KEY = 'harness.chats'
-const SETTINGS_KEY = 'harness.settings'
+export const CHATS_KEY = 'harness.chats'
+export const SETTINGS_KEY = 'harness.settings'
 
 export const defaultSettings: Settings = {
   model: '',
@@ -58,13 +58,23 @@ function settle(m: Msg): Msg {
   }
 }
 
+/** Chats as they're kept: nothing in them still running. */
+export const settleChats = (chats: Chat[]): Chat[] =>
+  chats.map((c) => ({ ...c, messages: c.messages.map((m) => settle(m.model ? { ...m, model: qualify(m.model) } : m)) }))
+
+/** Saved settings (or a backup's), with a default for whatever is missing or malformed. */
+export function asSettings(parsed: unknown): Settings {
+  const merged = fillDefaults({ ...defaultSettings, ...(parsed && typeof parsed === 'object' ? parsed : {}) })
+  // Settings saved before effort existed (or with a value we no longer know) get the default.
+  const effort = EFFORTS.includes(merged.effort) ? merged.effort : defaultSettings.effort
+  return { ...merged, effort, model: qualify(merged.model), tools: readTools(merged.tools) }
+}
+
 export function loadChats(): Chat[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(CHATS_KEY) ?? '[]')
     if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((c) => c && Array.isArray(c.messages))
-      .map((c: Chat) => ({ ...c, messages: c.messages.map((m) => settle(m.model ? { ...m, model: qualify(m.model) } : m)) }))
+    return settleChats(parsed.filter((c) => c && Array.isArray(c.messages)))
   } catch {
     return []
   }
@@ -83,11 +93,7 @@ export function saveChats(chats: Chat[]): boolean {
 export function useSettings() {
   const [settings, setSettings] = useState<Settings>(() => {
     try {
-      const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
-      const merged = fillDefaults({ ...defaultSettings, ...(parsed && typeof parsed === 'object' ? parsed : {}) })
-      // Settings saved before effort existed (or with a value we no longer know) get the default.
-      const effort = EFFORTS.includes(merged.effort) ? merged.effort : defaultSettings.effort
-      return { ...merged, effort, model: qualify(merged.model), tools: readTools(merged.tools) }
+      return asSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'))
     } catch {
       return defaultSettings
     }

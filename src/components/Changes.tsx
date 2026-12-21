@@ -57,7 +57,11 @@ export function useCheckpointUpdater(setChats: React.Dispatch<React.SetStateActi
     const on = (e: Event) => {
       const { msgId, checkpoint } = (e as CustomEvent<Saved>).detail
       setChats((cs) =>
-        cs.map((c) => (c.messages.some((m) => m.id === msgId) ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, checkpoint } : m)) } : c)),
+        // By undo point too: a branch of the chat has the same reply under another id.
+        cs.map((c) => {
+          const hit = (m: Msg) => m.id === msgId || m.checkpoint?.id === checkpoint.id
+          return c.messages.some(hit) ? { ...c, messages: c.messages.map((m) => (hit(m) ? { ...m, checkpoint } : m)) } : c
+        }),
       )
     }
     window.addEventListener(SAVED, on)

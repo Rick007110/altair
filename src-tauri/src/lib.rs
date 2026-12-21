@@ -6,6 +6,7 @@
 
 mod attachments;
 mod audit;
+mod backup;
 mod checkpoints;
 mod claude;
 mod commands;
@@ -712,6 +713,7 @@ pub fn run() {
         .manage(serve::Servers::default())
         .manage(mcp::Mcp::default())
         .manage(desktop)
+        .manage(backup::Backups::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
                 preview::close(window.app_handle());
@@ -806,6 +808,10 @@ pub fn run() {
                 project::create_instructions,
                 export::export_markdown,
                 export::save_download,
+                backup::backup_save,
+                backup::backup_open,
+                backup::backup_extract,
+                backup::backup_servers,
                 commands::run_command,
                 commands::cancel_command,
                 commands::command_output,

@@ -85,6 +85,8 @@ export interface Msg {
   stopped?: boolean
   /** Older messages left out of the request to fit the model's token limit. */
   trimmed?: number
+  /** Older messages the chat's summary stood in for. */
+  summarized?: number
   /** Why the reply ended, as the provider said it (`end_turn`, `max_tokens`, `refusal`, `length`, …). */
   stop?: string
   /** Something the provider wants the user to know, e.g. a fallback model answered. */

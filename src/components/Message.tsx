@@ -19,6 +19,7 @@ import { BeforeAfter } from './BeforeAfter'
 import { ErrorExtras } from './ErrorExtras'
 import { ReplyUsage } from './Usage'
 import { SpeakButton } from './Speak'
+import { BranchButton, EditButton, MessageEditor, SummaryNote, type MessageActions } from './MessageActions'
 import './skills/skillMenu.css'
 
 const spring = { type: 'spring', stiffness: 380, damping: 30 } as const
@@ -46,11 +47,18 @@ interface Props {
   checking?: boolean
   /** Asks the model to fix the errors the check found. */
   onFix?: () => void
+  /** Editing, branching and the chat's summary. */
+  actions: MessageActions
+  /** A reply is running (in any chat). */
+  busy: boolean
+  /** What the reply is doing before it writes ("Summarizing earlier messages…"). */
+  status?: string
 }
 
-export const Message = memo(function Message({ msg, streaming, isLast, onRegenerate, visuals = true, checking = false, onFix }: Props) {
+export const Message = memo(function Message({ msg, streaming, isLast, onRegenerate, visuals = true, checking = false, onFix, actions, busy, status }: Props) {
   // Only messages created just now fly in; history appears instantly.
   const [fresh] = useState(() => Date.now() - msg.createdAt < 4000)
+  const [editing, setEditing] = useState(false)
 
   if (msg.role === 'user') {
     return (
@@ -66,11 +74,17 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
         {msg.picks?.length ? <MessagePicks msgId={msg.id} picks={msg.picks} /> : null}
         {msg.recording ? <RecordingPlayer msgId={msg.id} rec={msg.recording} /> : null}
         {msg.auto === 'fix' ? <AutoFixCard check={msg.check} content={msg.content} /> : null}
-        {msg.content && !msg.auto && <div className="bubble">{msg.content}</div>}
-        {msg.content && !msg.auto && (
-          <div className="msg__actions msg__actions--user">
-            <CopyButton text={msg.content} />
-          </div>
+        {editing ? (
+          <MessageEditor msg={msg} busy={busy} actions={actions} onClose={() => setEditing(false)} />
+        ) : (
+          <>
+            {msg.content && !msg.auto && <div className="bubble">{msg.content}</div>}
+            <div className="msg__actions msg__actions--user">
+              {msg.content && !msg.auto && <CopyButton text={msg.content} />}
+              {!msg.auto && <EditButton busy={busy} onClick={() => setEditing(true)} />}
+              <BranchButton msgId={msg.id} actions={actions} />
+            </div>
+          </>
         )}
       </motion.div>
     )
@@ -127,7 +141,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
                 <i />
                 <i />
               </span>
-              <span className="shimmer-text">{waiting ? 'Waiting for your OK…' : rounds.length ? 'Reading the results…' : 'Thinking…'}</span>
+              <span className="shimmer-text">{status ?? (waiting ? 'Waiting for your OK…' : rounds.length ? 'Reading the results…' : 'Thinking…')}</span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -158,6 +172,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
             >
               {answer && <CopyButton text={answer} />}
               {answer && <SpeakButton id={msg.id} text={answer} />}
+              <BranchButton msgId={msg.id} actions={actions} />
               {isLast && onRegenerate && (
                 <button className="icon-btn icon-btn--spin" onClick={onRegenerate} aria-label="Regenerate" title="Regenerate">
                   <RotateCcw size={15} />
@@ -180,6 +195,7 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
                 </span>
               )}
               {msg.usage && <ReplyUsage usage={msg.usage} model={msg.model ?? ''} />}
+              {msg.summarized ? <SummaryNote count={msg.summarized} actions={actions} /> : null}
               {msg.trimmed ? (
                 <span className="stat stat--muted" title="Your plan limits tokens per minute, so the oldest messages weren't sent with this one.">
                   {msg.trimmed} older {msg.trimmed === 1 ? 'message' : 'messages'} left out
@@ -188,6 +204,12 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
             </motion.div>
           )}
         </AnimatePresence>
+        {/* A reply without the row above (an error) can still be branched from. */}
+        {!streaming && (msg.error || !(answer || msg.stats || msg.stopped)) && (
+          <div className="msg__actions">
+            <BranchButton msgId={msg.id} actions={actions} />
+          </div>
+        )}
       </div>
     </motion.div>
   )
