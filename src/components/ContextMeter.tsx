@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { contextLimit, estimateChat, useLiveContext } from '../lib/context'
+import { contextLimit, estimateChat, pdfRoomFor, useLiveContext } from '../lib/context'
 import { activeTools, toolByName } from '../lib/tools'
 import { VISUALS_HINT } from '../lib/visualsHint'
 import type { ModelInfo, Msg, ToolSettings } from '../lib/types'
@@ -32,8 +32,8 @@ export function ChatContextMeter({ model, info, messages = NONE, systemPrompt, v
       const def = toolByName(t.name)
       return !light || def?.workspace || def?.preview || def?.recording
     })
-    return estimateChat(messages, [systemPrompt, visuals && !light ? VISUALS_HINT : ''], defs)
-  }, [messages, systemPrompt, visuals, light, tools, workspace, preview, recording])
+    return estimateChat(messages, [systemPrompt, visuals && !light ? VISUALS_HINT : ''], defs, pdfRoomFor(model, info, liveTokens))
+  }, [messages, systemPrompt, visuals, light, tools, workspace, preview, recording, model, info, liveTokens])
   return <ContextMeter used={used} limit={contextLimit(model, info, liveTokens)} />
 }
 

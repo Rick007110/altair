@@ -1,8 +1,10 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { Plus, X } from 'lucide-react'
+import { Bookmark, Plus, X } from 'lucide-react'
 import type { Skill } from '../../lib/skills'
 import { skillLook } from '../../lib/skillGallery'
+import type { SavedPrompt } from '../../lib/prompts'
 import './skillMenu.css'
+import '../prompts.css'
 
 /** The skills that match what's typed after "/", best first. */
 export function matchSkills(skills: Skill[], query: string): Skill[] {
@@ -20,6 +22,9 @@ export function matchSkills(skills: Skill[], query: string): Skill[] {
 interface MenuProps {
   open: boolean
   items: Skill[]
+  /** Saved prompts, listed under the skills; `active` counts on into them. */
+  prompts: SavedPrompt[]
+  onPickPrompt: (p: SavedPrompt) => void
   active: number
   hasSkills: boolean
   onPick: (s: Skill) => void
@@ -28,14 +33,14 @@ interface MenuProps {
 }
 
 /** The menu that pops up above the composer while typing "/…". */
-export function SkillMenu({ open, items, active, hasSkills, onPick, onHover, onOpenSkills }: MenuProps) {
+export function SkillMenu({ open, items, prompts, onPickPrompt, active, hasSkills, onPick, onHover, onOpenSkills }: MenuProps) {
   return (
     <AnimatePresence>
       {open && (
         <motion.div
           className="skill-menu"
           role="listbox"
-          aria-label="Skills"
+          aria-label="Skills and saved prompts"
           initial={{ opacity: 0, y: 10, scale: 0.97, filter: 'blur(6px)' }}
           animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
           exit={{ opacity: 0, y: 6, scale: 0.98, filter: 'blur(4px)' }}
@@ -43,8 +48,9 @@ export function SkillMenu({ open, items, active, hasSkills, onPick, onHover, onO
           // Keep the textarea focused while clicking.
           onMouseDown={(e) => e.preventDefault()}
         >
-          <div className="skill-menu__head">Use a skill for this message</div>
-          {items.length === 0 ? (
+          <div className="skill-menu__scroll">
+          {(items.length > 0 || !prompts.length) && <div className="skill-menu__head">Use a skill for this message</div>}
+          {items.length === 0 ? prompts.length > 0 ? null : (
             <button type="button" className="skill-menu__empty" onClick={onOpenSkills}>
               <Plus size={15} />
               {hasSkills ? 'No skill matches. Open Skills' : 'No skills yet. Add one from the gallery'}
@@ -80,6 +86,39 @@ export function SkillMenu({ open, items, active, hasSkills, onPick, onHover, onO
               })}
             </ul>
           )}
+          {prompts.length > 0 && (
+            <>
+              <div className="skill-menu__head">Fill in a saved prompt</div>
+              <ul>
+                {prompts.map((p, k) => {
+                  const i = items.length + k
+                  return (
+                    <li
+                      key={p.id}
+                      role="option"
+                      aria-selected={i === active}
+                      className={`skill-menu__item skill-menu__item--prompt ${i === active ? 'is-active' : ''}`}
+                      ref={(el) => {
+                        if (el && i === active) el.scrollIntoView({ block: 'nearest' })
+                      }}
+                      onMouseEnter={() => onHover(i)}
+                      onClick={() => onPickPrompt(p)}
+                    >
+                      {i === active && <motion.span layoutId="skill-menu-hl" className="skill-menu__hl" transition={{ type: 'spring', stiffness: 500, damping: 36 }} />}
+                      <span className="skill-menu__icon">
+                        <Bookmark size={15} />
+                      </span>
+                      <span className="skill-menu__text">
+                        <b>{p.name}</b>
+                        <small>{p.text}</small>
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+            </>
+          )}
+          </div>
           <div className="skill-menu__foot">
             <kbd>↑</kbd>
             <kbd>↓</kbd> to choose · <kbd>Enter</kbd> to use · <kbd>Esc</kbd> to close

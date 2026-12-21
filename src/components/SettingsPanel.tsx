@@ -5,7 +5,9 @@ import {
   Blocks,
   Check,
   Database,
+  Ear,
   Feather,
+  Gauge,
   FolderOpen,
   MessageSquareText,
   MonitorSmartphone,
@@ -18,6 +20,7 @@ import {
   Sparkles,
   Thermometer,
   Trash,
+  Volume2,
   TriangleAlert,
   Wrench,
   X,
@@ -31,6 +34,7 @@ import { McpSettings } from './McpSettings'
 import { EffortControl } from './EffortControl'
 import { SearchKeyRow } from './SearchKey'
 import { GitHubCard } from './GitHubCard'
+import { SpeedSlider, TestVoice, VoiceHint, VoiceSelect } from './Speak'
 import { USER_TOOLS as TOOLS, type Tool } from '../lib/tools'
 import { checkForUpdate, installUpdate, useUpdates } from '../lib/updates'
 import { openWhatsNew } from '../lib/changelog'
@@ -365,6 +369,18 @@ function AssistantPage({ settings, set }: { settings: Settings; set: <K extends 
       </Card>
       <NotificationsCard settings={settings} set={set} />
       <ShortcutCard settings={settings} set={set} />
+      <Card title="Reading aloud" help="The speaker button under a reply reads it with a voice from Windows: free, and nothing leaves your PC.">
+        <Row icon={Volume2} title="Voice" help="Automatic picks one for the answer's language. A voice you choose reads answers in its own language.">
+          <VoiceSelect value={settings.voice} onChange={(v) => set('voice', v)} />
+        </Row>
+        <Row icon={Gauge} title="Speed">
+          <SpeedSlider value={settings.voiceRate} onChange={(v) => set('voiceRate', v)} />
+        </Row>
+        <Row icon={Ear} title="Try it" help="Reads one sentence.">
+          <TestVoice voice={settings.voice} />
+        </Row>
+        <VoiceHint />
+      </Card>
     </>
   )
 }

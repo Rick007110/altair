@@ -1,6 +1,8 @@
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import type { Effort, ModelInfo, ProviderProblem, ProviderState, Stats } from './types'
-import { isClaudeModel } from './providers'
+import { isClaudeModel, providerMeta, providerOf } from './providers'
+import { estimateMessages } from './budget'
+import type { RequestTokens } from './cost'
 import type { RawProblem } from './autofix'
 
 /** A tool as the model sees it (see docs/CONTRACT-tools.md §2). */
@@ -122,7 +124,10 @@ export type StreamEvent =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; index: number; id?: string; name?: string; args?: string }
-  | { type: 'usage'; inputTokens?: number; outputTokens: number; genMs?: number; totalMs?: number }
+  /** Claude, as the reply starts: what its input came to (a stopped reply gets no `usage`). */
+  | { type: 'input'; inputTokens: number; cachedTokens?: number }
+  /** `inputTokens` includes the cached parts, `outputTokens` the thinking. Later ones replace earlier ones. */
+  | { type: 'usage'; inputTokens?: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; genMs?: number; totalMs?: number }
   /** Something to tell the user about this reply (e.g. Claude handed it to a fallback model). */
   | { type: 'notice'; text: string }
   /** Claude only, when it stopped to use tools: the turn's content blocks, to send back next round. */
@@ -146,13 +151,18 @@ interface StreamArgs {
   onNotice?: (text: string) => void
   /** The tool calls so far, every time one of them grows (arguments stream in fragments). */
   onToolCalls?: (calls: ToolCall[]) => void
+  /**
+   * What this request used, called once when it ends: also when it was stopped or broke off, but
+   * not when the provider refused it outright. `estimated`: the provider didn't say (all of) it.
+   */
+  onUsage?: (u: RequestTokens & { estimated?: boolean }) => void
 }
 
 /**
  * Streams a reply; resolves with speed stats (the provider's own when it reports them),
  * the provider's stop reason and any notices it sent.
  */
-export async function streamChat({ model, messages, temperature, effort, maxTokens, tools, signal, onDelta, onNotice, onToolCalls }: StreamArgs) {
+export async function streamChat({ model, messages, temperature, effort, maxTokens, tools, signal, onDelta, onNotice, onToolCalls, onUsage }: StreamArgs) {
   const started = performance.now()
   // Claude takes effort instead of temperature (the backend would drop temperature anyway).
   const body: Record<string, unknown> = isClaudeModel(model)
@@ -170,6 +180,26 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
   let finished = false
   // Tool calls arrive as fragments keyed by index: the first has id and name, the rest add arguments.
   const calls: ToolCall[] = []
+  let used: Extract<StreamEvent, { type: 'usage' }> | undefined
+  let input: Extract<StreamEvent, { type: 'input' }> | undefined
+
+  const reportUsage = () => {
+    if (!onUsage) return
+    const started = firstAt !== undefined || calls.length > 0 || used || input
+    if (!started && !signal?.aborted) return
+    const written = Math.ceil((text.length + reasoningChars + calls.reduce((n, c) => n + (c ? c.name.length + c.arguments.length : 0), 0)) / 4)
+    const known = used?.inputTokens ?? input?.inputTokens
+    // The budget's count errs high on purpose (3 characters per token); 4 is closer to the truth.
+    const tokens = known ?? Math.round(estimateMessages(messages, tools) * 0.75)
+    const cached = used?.cachedTokens ?? input?.cachedTokens
+    onUsage({
+      input: tokens,
+      output: used ? Math.max(used.outputTokens, finished ? 0 : written) : written,
+      ...(cached ? { cached } : {}),
+      ...(used?.cacheWriteTokens ? { cacheWrite: used.cacheWriteTokens } : {}),
+      ...(known === undefined || !used || !finished ? { estimated: true } : {}),
+    })
+  }
 
   /** Handles one event. Returns true when the reply is complete. */
   const onEvent = (e: StreamEvent): boolean => {
@@ -196,9 +226,15 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
       case 'native':
         if (Array.isArray(e.content)) native = e.content
         break
+      case 'input':
+        input = e
+        break
       case 'usage': {
+        used = e
         const elapsed = performance.now() - started
-        const genMs = e.genMs ?? elapsed
+        // A model on this PC can take long to read the prompt: that's time to first word, not speed.
+        const local = providerMeta(providerOf(model)).kind !== 'cloud'
+        const genMs = e.genMs ?? (local && firstAt !== undefined ? performance.now() - firstAt : elapsed)
         stats = { tokens: e.outputTokens, tps: e.outputTokens / Math.max(genMs / 1000, 0.001), ms: e.totalMs ?? elapsed }
         break
       }
@@ -218,9 +254,12 @@ export async function streamChat({ model, messages, temperature, effort, maxToke
     return false
   }
 
-  await streamViaApp(model, body, signal, onEvent, () => finished)
-
-  if (!finished && !signal?.aborted) throw new ApiError('The stream ended unexpectedly. Try again.', 502)
+  try {
+    await streamViaApp(model, body, signal, onEvent, () => finished)
+    if (!finished && !signal?.aborted) throw new ApiError('The stream ended unexpectedly. Try again.', 502)
+  } finally {
+    reportUsage()
+  }
 
   const ttft = firstAt === undefined ? undefined : Math.round(firstAt - started)
   if (!stats) {

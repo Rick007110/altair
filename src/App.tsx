@@ -4,12 +4,16 @@ import { ArrowDown, MonitorSmartphone, PanelLeft, Settings2, Sparkles, SquarePen
 import { WindowControls } from './components/WindowControls'
 import { ApiError, appReady, deleteRecordings, getModels, getProviders, previewState, splitThink, streamChat, type ApiMessage, type Content, type Part } from './lib/api'
 import { PREFERRED_MODELS, lastWorkspace, loadChats, prettyModel, rememberWorkspace, saveChats, useSettings } from './lib/storage'
+import { addUsage } from './lib/cost'
+import { pdfNotes } from './lib/pdf'
+import { setSpeechPrefs } from './lib/speech'
+import { ChatCost } from './components/Usage'
 import { answerRoom, fitToLimit, knownLimit, parseTooLarge, rememberLimit } from './lib/budget'
 import { activeTools, runTool, toolByName, type ShownPreview, type ToolCtx } from './lib/tools'
 import { decide, requestApproval } from './lib/approvals'
 import { withMcpLine } from './lib/mcp'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
-import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type PageError, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
+import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type PageError, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun, type Usage } from './lib/types'
 import { attachmentIds, buildParts, recordingIds, removeAttachments } from './lib/attachments'
 import { forgetClips, recordingParts } from './lib/recording'
 import { Background } from './components/Background'
@@ -25,7 +29,7 @@ import { UpdateCard } from './components/UpdateCard'
 import { WhatsNew } from './components/WhatsNew'
 import { Composer, type ComposerHandle } from './components/Composer'
 import { ChatContextMeter } from './components/ContextMeter'
-import { liveContext } from './lib/context'
+import { liveContext, pdfRoomFor } from './lib/context'
 import { SetupScreen } from './components/SetupScreen'
 import { Orb } from './components/Orb'
 import { WorkspaceChip, folderName } from './components/WorkspaceChip'
@@ -477,7 +481,7 @@ export default function App() {
   const userParts = async (m: Msg, canSee: boolean, labels: Map<string, string>, recTools: boolean): Promise<Part[]> => {
     const typed = userText(m)
     const text = typed.trim() ? typed : (m.recording?.transcript ?? '')
-    const base: Part[] = m.attachments?.length ? await buildParts(text, m.attachments) : text.trim() ? [{ type: 'text', text }] : []
+    const base: Part[] = m.attachments?.length ? await buildParts(text, m.attachments, pdfRoomFor(settings.model, models.find((x) => x.id === settings.model))) : text.trim() ? [{ type: 'text', text }] : []
     let out = base
     if (m.picks?.length) {
       const picked = await pickParts(canSee ? m.picks : m.picks.map(({ attachmentId: _, ...p }) => p))
@@ -595,6 +599,17 @@ export default function App() {
     const toolImages = new Map<string, Part[]>()
     // Built in the try below (attachments are read back first).
     let base: ApiMessage[] = []
+    let rebuild = async () => base
+    // PDFs are cut to what the model takes; the reply says what was left out.
+    let pdfNote: string | undefined
+    const notePdfs = async () => {
+      const files = [...history].reverse().find((m) => m.role === 'user')?.attachments
+      const next = await pdfNotes(files, pdfRoomFor(model, models.find((m) => m.id === model)))
+      if (next === pdfNote) return
+      notice = [pdfNote ? notice?.replace(pdfNote, '').trim() : notice, next].filter(Boolean).join(' ') || undefined
+      pdfNote = next
+      patchMsg(chatId, msgId, { notice })
+    }
     // Allowed during this reply, so it holds even before the chat's state catches up.
     const allowed = new Set<string>()
     // File cards waiting in this reply: "Allow for this chat" on one answers the others too.
@@ -621,6 +636,8 @@ export default function App() {
     let thinkMs: number | undefined
     let live: ToolRun[] = []
     let notice: string | undefined
+    /** Tokens and cost over all rounds, as each request reports them. */
+    let usage: Usage | undefined
     let frame = 0
 
     const copyRounds = () => rounds.map((r) => ({ ...r, tools: [...r.tools] }))
@@ -694,6 +711,10 @@ export default function App() {
           notice = notice ? `${notice} ${text}` : text
           patchMsg(chatId, msgId, { notice })
         },
+        onUsage: (u) => {
+          usage = addUsage(usage, model, u)
+          patchMsg(chatId, msgId, { usage })
+        },
         // Cards appear and type out their arguments while the model writes them.
         onToolCalls: (calls) => {
           if (!tools.length) return
@@ -742,6 +763,11 @@ export default function App() {
         if (!tooLarge) throw e
         rememberLimit(model, tooLarge.limit)
         limit = limit === tooLarge.limit ? Math.floor(tooLarge.limit * 0.7) : tooLarge.limit
+        if (round === 0 && history.some((m) => m.attachments?.some((a) => a.kind === 'pdf'))) {
+          // Now that the cap is known, a PDF is cut to fit it.
+          base = withMcpLine(await rebuild(), tools)
+          await notePdfs()
+        }
         if (round > 0) {
           // Mid-reply: drop older history, never this reply's own rounds.
           const fit = fitToLimit([...prefix, ...extra], limit, tools, extra.length + 1)
@@ -768,7 +794,7 @@ export default function App() {
     }
 
     try {
-      base = await toApi(
+      rebuild = () => toApi(
         history,
         tools.some((t) => t.name === 'use_skill'),
         workspace,
@@ -780,7 +806,8 @@ export default function App() {
         light && hasLink && tools.some((t) => t.name === 'fetch_url'),
       )
       // MCP tools: where they come from, and that their results are data (docs/CONTRACT-mcp.md).
-      base = withMcpLine(base, tools)
+      base = withMcpLine(await rebuild(), tools)
+      await notePdfs()
       if (ac.signal.aborted) throw new DOMException('Stopped', 'AbortError')
       let result
       let stop: string | undefined
@@ -955,7 +982,7 @@ export default function App() {
         stats,
         trimmed: trimmed || undefined,
         stop,
-        notice: result.notice ?? notice,
+        notice: notice ?? result.notice,
       })
 
       const chat = chatsRef.current.find((c) => c.id === chatId)
@@ -1267,6 +1294,8 @@ export default function App() {
     toast('Copied the chat as Markdown')
   }
 
+  useEffect(() => setSpeechPrefs(settings.voice, settings.voiceRate), [settings.voice, settings.voiceRate])
+
   const deleteChat = (id: string) => {
     if (streaming?.chatId === id) stop()
     // Its files go with it.
@@ -1494,6 +1523,8 @@ export default function App() {
                   canSee={models.find((m) => m.id === settings.model)?.vision === true}
                   meter={
                     settings.model ? (
+                      <>
+                      <ChatCost key={activeId} messages={activeChat?.messages} />
                       <ChatContextMeter
                         model={settings.model}
                         info={models.find((m) => m.id === settings.model)}
@@ -1506,6 +1537,7 @@ export default function App() {
                         preview={Boolean(preview?.url)}
                         refresh={isStreaming}
                       />
+                      </>
                     ) : undefined
                   }
                   above={

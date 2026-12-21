@@ -1,4 +1,4 @@
-//! Attachments (images and text files) kept as files in `<app data>/attachments/<id>.<ext>`.
+//! Attachments (images, text files and PDFs) kept as files in `<app data>/attachments/<id>.<ext>`.
 //!
 //! The UI saves the bytes once and keeps only the id in the chat; it reads them back when it
 //! sends a message or shows the image. See `docs/CONTRACT-attachments.md`, section 2.
@@ -19,7 +19,7 @@ pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 
 /// The types that can be saved, with their file extension.
 const TYPES: &[(&str, &str)] =
-    &[("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp"), ("image/gif", "gif"), ("text/plain", "txt")];
+    &[("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp"), ("image/gif", "gif"), ("text/plain", "txt"), ("application/pdf", "pdf")];
 
 #[derive(Debug, Serialize)]
 pub struct Saved {
@@ -56,7 +56,7 @@ fn mime_of(ext: &str) -> Option<&'static str> {
     TYPES.iter().find(|(_, e)| *e == ext).map(|(m, _)| *m)
 }
 
-/// True when an image's first bytes are what its type says. Text has no magic bytes.
+/// True when an image's or PDF's first bytes are what its type says. Text has no magic bytes.
 pub fn magic_ok(mime: &str, bytes: &[u8]) -> bool {
     match mime {
         "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -64,6 +64,8 @@ pub fn magic_ok(mime: &str, bytes: &[u8]) -> bool {
         "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
         "image/webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
         "text/plain" => true,
+        // Readers accept a PDF whose header sits a little further on, after some other bytes.
+        "application/pdf" => bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-"),
         _ => false,
     }
 }
@@ -240,7 +242,10 @@ mod tests {
         assert!(!magic_ok("image/webp", b"RIFF\x24\0\0\0WAVEfmt "));
         assert!(!magic_ok("image/webp", b"RIFF"));
         assert!(!magic_ok("image/gif", PNG));
-        assert!(!magic_ok("application/pdf", b"%PDF-1.7"));
+        assert!(magic_ok("application/pdf", b"%PDF-1.7\n") && magic_ok("application/pdf", b"\r\n\0%PDF-1.4"));
+        assert!(!magic_ok("application/pdf", b"") && !magic_ok("application/pdf", PNG) && !magic_ok("application/zip", b"PK"));
+        // Too far in to be a header.
+        assert!(!magic_ok("application/pdf", &[vec![b' '; 2000], b"%PDF-1.7".to_vec()].concat()));
     }
 
     #[test]
@@ -248,6 +253,7 @@ mod tests {
         assert_eq!(check("image/png", PNG).unwrap(), ("image/png".to_string(), "png"));
         assert_eq!(check("IMAGE/JPG", JPEG).unwrap(), ("image/jpeg".to_string(), "jpg"));
         assert_eq!(check("text/plain; charset=utf-8", b"x").unwrap(), ("text/plain".to_string(), "txt"));
+        assert_eq!(check("application/pdf", b"%PDF-1.7").unwrap(), ("application/pdf".to_string(), "pdf"));
         assert_eq!(check("application/pdf", b"%PDF").unwrap_err().status, 415);
         assert_eq!(check("image/svg+xml", b"<svg/>").unwrap_err().status, 415);
         assert_eq!(check("image/png", JPEG).unwrap_err().status, 415);
@@ -296,6 +302,11 @@ mod tests {
 
         delete_in(&dir, &[png.id.clone(), "0000000000000000".into(), "../notes".into()]);
         assert_eq!(read_in(&dir, &png.id).unwrap_err().status, 404);
+        // A PDF is kept, read back and deleted like the rest.
+        let pdf = save_in(&dir, "application/pdf", b"%PDF-1.7 x").unwrap();
+        assert_eq!(read_in(&dir, &pdf.id).unwrap().mime, "application/pdf");
+        delete_in(&dir, std::slice::from_ref(&pdf.id));
+        assert_eq!(read_in(&dir, &pdf.id).unwrap_err().status, 404);
         assert!(dir.join("notes.txt").is_file());
         assert_eq!(usage_in(&dir).count, 1);
         let _ = std::fs::remove_dir_all(&dir);

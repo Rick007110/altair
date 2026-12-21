@@ -18,6 +18,11 @@ export interface Usage {
   cached?: number
   /** Some or all of it is Altair's own estimate: the provider didn't say. */
   estimated?: boolean
+  /**
+   * An estimate in US dollars, worked out per request as it was made (prices depend on a request's
+   * size and hour). 0 for local models; absent when the price isn't known (`lib/cost.ts`).
+   */
+  cost?: number
 }
 
 /** A summary of a chat's oldest messages, sent to the model in their place. */
@@ -199,6 +204,10 @@ export interface Attachment {
   height?: number
   /** PDFs: how many pages it has. */
   pages?: number
+  /** PDFs: how much text it holds (characters), as far as it was read. */
+  chars?: number
+  /** PDFs: how many of the pages read are pictures without text (a scan). */
+  scans?: number
 }
 
 /** `waiting`: an approval card, until the user allows or declines it. */

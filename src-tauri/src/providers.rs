@@ -40,7 +40,8 @@ pub struct Provider {
     pub non_chat: &'static [&'static str],
     /// The name this provider uses for the reply length limit.
     pub max_tokens_field: &'static str,
-    /// Ask for a final usage chunk (`stream_options.include_usage`).
+    /// Ask for a final usage chunk (`stream_options.include_usage`). Off for Groq, which always
+    /// reports usage (under `x_groq`). A server that refuses the option is asked again without it.
     pub stream_usage: bool,
 }
 
@@ -124,7 +125,7 @@ pub const PROVIDERS: &[Provider] = &[
         key: None,
         non_chat: &["embed"],
         max_tokens_field: "max_tokens",
-        stream_usage: false,
+        stream_usage: true,
     },
     Provider {
         id: "ollama",
@@ -149,7 +150,7 @@ pub const PROVIDERS: &[Provider] = &[
         key: Some(KeySpec { vault_service: "Altair (Unsloth API key)", env: "UNSLOTH_API_KEY", optional: true }),
         non_chat: &["embed"],
         max_tokens_field: "max_tokens",
-        stream_usage: false,
+        stream_usage: true,
     },
     Provider {
         id: "custom",
@@ -161,7 +162,7 @@ pub const PROVIDERS: &[Provider] = &[
         key: Some(KeySpec { vault_service: "Harness (Custom API key)", env: "CUSTOM_API_KEY", optional: true }),
         non_chat: &["embed", "whisper", "tts"],
         max_tokens_field: "max_tokens",
-        stream_usage: false,
+        stream_usage: true,
     },
 ];
 
@@ -246,10 +247,25 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         args: Option<String>,
     },
+    /// What a request's input came to, sent as the reply starts (Claude), so a reply that is
+    /// stopped or breaks off still counts it.
+    Input {
+        input_tokens: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cached_tokens: Option<u64>,
+    },
     Usage {
+        /// All input, including the cached part.
         #[serde(skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
+        /// All output, including thinking.
         output_tokens: u64,
+        /// The part of the input read from the provider's cache.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cached_tokens: Option<u64>,
+        /// The part of the input written to the cache (some providers charge extra for it).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_write_tokens: Option<u64>,
         /// Time spent generating, as the provider measured it.
         #[serde(skip_serializing_if = "Option::is_none")]
         gen_ms: Option<f64>,
@@ -371,10 +387,12 @@ pub struct Attempt {
     pub temperature: bool,
     /// The tool definitions (some models have no tool support).
     pub tools: bool,
+    /// `stream_options` (some servers don't know it).
+    pub usage: bool,
 }
 
 impl Attempt {
-    pub const FIRST: Attempt = Attempt { temperature: true, tools: true };
+    pub const FIRST: Attempt = Attempt { temperature: true, tools: true, usage: true };
 }
 
 fn openai_image(image: &Image) -> Value {
@@ -502,7 +520,7 @@ pub fn openai_body(p: &Provider, model: &str, body: &Value, attempt: Attempt) ->
         out.insert(p.max_tokens_field.into(), body["max_completion_tokens"].clone());
     }
     out.insert("stream".into(), Value::Bool(true));
-    if p.stream_usage {
+    if p.stream_usage && attempt.usage {
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
     Value::Object(out)
@@ -519,13 +537,20 @@ pub fn rejects_tools(status: u16, message: &str) -> bool {
     status == 400 && message.contains("tool") && ["support", "not available", "not enabled", "does not"].iter().any(|w| message.contains(w))
 }
 
+/// True when the server refuses the request for a usage report.
+pub fn rejects_usage(status: u16, message: &str) -> bool {
+    (status == 400 || status == 422) && (message.contains("stream_options") || message.contains("include_usage"))
+}
+
 /// The retry for a failed request, if one can help: once without tools (and with the history
-/// flattened), once without the temperature.
+/// flattened), once without the temperature, once without asking for usage.
 pub fn retry(attempt: Attempt, body: &Value, status: u16, message: &str) -> Option<Attempt> {
     if attempt.tools && !tool_defs(body).is_empty() && rejects_tools(status, message) {
         Some(Attempt { tools: false, ..attempt })
     } else if attempt.temperature && !body["temperature"].is_null() && rejects_temperature(status, message) {
         Some(Attempt { temperature: false, ..attempt })
+    } else if attempt.usage && rejects_usage(status, message) {
+        Some(Attempt { usage: false, ..attempt })
     } else {
         None
     }
@@ -539,6 +564,25 @@ pub struct SseState {
 
 fn non_empty(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A usage report as an event. The cached part is in `prompt_tokens_details` everywhere but on
+/// DeepSeek's older field; `prompt_tokens` includes it. Thinking belongs to the output: where
+/// `completion_tokens` leaves it out (xAI), the total says so.
+fn usage_event(usage: &Value) -> Option<Event> {
+    let completion = usage["completion_tokens"].as_u64()?;
+    let prompt = usage["prompt_tokens"].as_u64();
+    let thinking = usage["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0);
+    let apart = thinking > 0 && usage["total_tokens"].as_u64() == Some(prompt.unwrap_or(0) + completion + thinking);
+    let details = &usage["prompt_tokens_details"];
+    Some(Event::Usage {
+        input_tokens: prompt,
+        output_tokens: if apart { completion + thinking } else { completion },
+        cached_tokens: details["cached_tokens"].as_u64().or(usage["prompt_cache_hit_tokens"].as_u64()).filter(|n| *n > 0),
+        cache_write_tokens: details["cache_write_tokens"].as_u64().filter(|n| *n > 0),
+        gen_ms: usage["completion_time"].as_f64().map(|s| s * 1000.0),
+        total_ms: usage["total_time"].as_f64().map(|s| s * 1000.0),
+    })
 }
 
 /// Turns one SSE line from an OpenAI-compatible stream into events.
@@ -582,14 +626,7 @@ pub fn openai_line(line: &str, st: &mut SseState) -> Vec<Event> {
     }
     // Groq reports usage under x_groq; others use a final `usage` chunk.
     let usage = if chunk["x_groq"]["usage"].is_object() { &chunk["x_groq"]["usage"] } else { &chunk["usage"] };
-    if let Some(output_tokens) = usage["completion_tokens"].as_u64() {
-        out.push(Event::Usage {
-            input_tokens: usage["prompt_tokens"].as_u64(),
-            output_tokens,
-            gen_ms: usage["completion_time"].as_f64().map(|s| s * 1000.0),
-            total_ms: usage["total_time"].as_f64().map(|s| s * 1000.0),
-        });
-    }
+    out.extend(usage_event(usage));
     out
 }
 
@@ -655,7 +692,7 @@ mod tests {
             b,
             json!({"max_tokens":50,"messages":[],"model":"m","stream":true,"stream_options":{"include_usage":true},"temperature":0.7})
         );
-        let b = openai_body(find("openai").unwrap(), "m", &body, Attempt { temperature: false, tools: true });
+        let b = openai_body(find("openai").unwrap(), "m", &body, Attempt { temperature: false, ..Attempt::FIRST });
         assert!(b.get("temperature").is_none());
         assert!(rejects_temperature(400, "Unsupported value: 'temperature' does not support 0.7"));
         assert!(!rejects_temperature(401, "temperature"));
@@ -709,7 +746,7 @@ mod tests {
     fn flattens_tools_for_models_without_them() {
         let body = tool_body();
         let a = retry(Attempt::FIRST, &body, 400, "This model does not support tools").unwrap();
-        assert_eq!(a, Attempt { temperature: true, tools: false });
+        assert_eq!(a, Attempt { tools: false, ..Attempt::FIRST });
         let b = openai_body(find("groq").unwrap(), "m", &body, a);
         assert!(b.get("tools").is_none());
         assert_eq!(b["messages"], json!([
@@ -739,7 +776,7 @@ mod tests {
         let no_tools = retry(Attempt::FIRST, &body, 400, "tools are not supported").unwrap();
         assert!(retry(no_tools, &body, 400, "tools are not supported").is_none());
         let plain = retry(no_tools, &body, 400, "temperature does not support 0.5").unwrap();
-        assert_eq!(plain, Attempt { temperature: false, tools: false });
+        assert_eq!(plain, Attempt { temperature: false, tools: false, usage: true });
         assert!(retry(plain, &body, 400, "temperature").is_none());
         // No tools sent: nothing to take away.
         assert!(retry(Attempt::FIRST, &json!({"messages": []}), 400, "tools are not supported").is_none());
@@ -756,6 +793,43 @@ mod tests {
         let mut st = SseState::default();
         let e = openai_line(r#"data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":7}}"#, &mut st);
         assert_eq!(json(&e), r#"[{"type":"usage","inputTokens":3,"outputTokens":7}]"#);
+    }
+
+    #[test]
+    fn usage_counts_cache_and_thinking() {
+        let line = |usage: Value| json(&openai_line(&format!("data: {}", json!({"choices": [], "usage": usage})), &mut SseState::default()));
+        // OpenAI: the details are part of the totals.
+        assert_eq!(
+            line(json!({"prompt_tokens": 2000, "completion_tokens": 300, "total_tokens": 2300,
+                "prompt_tokens_details": {"cached_tokens": 1024, "cache_write_tokens": 500}, "completion_tokens_details": {"reasoning_tokens": 200}})),
+            r#"[{"type":"usage","inputTokens":2000,"outputTokens":300,"cachedTokens":1024,"cacheWriteTokens":500}]"#
+        );
+        // xAI: thinking counted beside the completion.
+        assert_eq!(
+            line(json!({"prompt_tokens": 32, "completion_tokens": 9, "total_tokens": 135, "prompt_tokens_details": {"cached_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 94}})),
+            r#"[{"type":"usage","inputTokens":32,"outputTokens":103}]"#
+        );
+        // DeepSeek's own field.
+        assert_eq!(
+            line(json!({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 36})),
+            r#"[{"type":"usage","inputTokens":100,"outputTokens":5,"cachedTokens":64}]"#
+        );
+        // `usage: null` on every chunk but the last.
+        assert_eq!(line(Value::Null), "[]");
+    }
+
+    #[test]
+    fn asks_for_usage_and_backs_off() {
+        let body = json!({"messages": []});
+        for id in ["openai", "xai", "deepseek", "lmstudio", "ollama", "unsloth", "custom"] {
+            assert_eq!(openai_body(find(id).unwrap(), "m", &body, Attempt::FIRST)["stream_options"], json!({"include_usage": true}), "{id}");
+        }
+        let a = retry(Attempt::FIRST, &body, 400, "Unknown parameter: 'stream_options'").unwrap();
+        assert_eq!(a, Attempt { usage: false, ..Attempt::FIRST });
+        assert!(openai_body(find("custom").unwrap(), "m", &body, a).get("stream_options").is_none());
+        assert!(retry(a, &body, 400, "Unknown parameter: 'stream_options'").is_none());
+        assert!(retry(Attempt::FIRST, &body, 500, "stream_options").is_none());
     }
 
     #[test]

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, ChevronRight, EyeOff, FileCode2, FileText, ImageOff, ImagePlus, X } from 'lucide-react'
+import { BookOpenText, ChevronLeft, ChevronRight, EyeOff, FileCode2, FileText, ImageOff, ImagePlus, X } from 'lucide-react'
 import { extOf, formatBytes, useAttachmentUrl } from '../lib/attachments'
+import { pageCount } from '../lib/pdf'
 import type { Attachment } from '../lib/types'
 import { useCoverPreview } from '../lib/previewCover'
 import './attachments.css'
@@ -13,7 +14,10 @@ const soft = { type: 'spring', stiffness: 380, damping: 32 } as const
 /** Code-ish files get the code icon, the rest the page icon. */
 const CODE_EXT = /^(js|mjs|cjs|jsx|ts|tsx|mts|cts|py|rs|go|java|kt|c|h|cc|cpp|hpp|cs|rb|php|swift|sh|ps1|lua|sql|json|ya?ml|toml|xml|html?|css|scss|vue|svelte)$/
 const FileIcon = ({ name, size }: { name: string; size: number }) =>
-  CODE_EXT.test(extOf(name)) ? <FileCode2 size={size} aria-hidden /> : <FileText size={size} aria-hidden />
+  extOf(name) === 'pdf' ? <BookOpenText size={size} aria-hidden /> : CODE_EXT.test(extOf(name)) ? <FileCode2 size={size} aria-hidden /> : <FileText size={size} aria-hidden />
+
+/** What a file's chip says after its name: a PDF's pages, or the size. */
+const sizeLabel = (a: { kind: Attachment['kind']; pages?: number; size: number }) => (a.kind === 'pdf' && a.pages ? pageCount(a.pages) : formatBytes(a.size))
 
 /* ==========================================================================
    Composer: chips above the text
@@ -22,12 +26,16 @@ const FileIcon = ({ name, size }: { name: string; size: number }) =>
 /** An attachment in the composer, before the message is sent. */
 export interface PendingAttachment {
   key: string
-  kind: 'image' | 'text'
+  kind: Attachment['kind']
   name: string
   mime: string
   size: number
   width?: number
   height?: number
+  /** PDFs: see `Attachment`. */
+  pages?: number
+  chars?: number
+  scans?: number
   /** Object URL of the picked file, for the thumbnail. */
   preview?: string
   status: 'saving' | 'ready'
@@ -44,6 +52,7 @@ interface ChipsProps {
 export function ComposerAttachments({ items, onRemove, visionWarning }: ChipsProps) {
   const hasImages = items.some((a) => a.kind === 'image')
   const warn = visionWarning && hasImages
+  const scan = visionWarning ? items.find((a) => a.scans) : undefined
   return (
     <AnimatePresence initial={false}>
       {items.length > 0 && (
@@ -58,7 +67,7 @@ export function ComposerAttachments({ items, onRemove, visionWarning }: ChipsPro
           <div className="att-row" role="list" aria-label="Attachments">
             <AnimatePresence mode="popLayout" initial={false}>
               {items.map((a) => (
-                <AttachChip key={a.key} item={a} warn={warn && a.kind === 'image'} onRemove={() => onRemove(a.key)} />
+                <AttachChip key={a.key} item={a} warn={(warn && a.kind === 'image') || (visionWarning && Boolean(a.scans))} onRemove={() => onRemove(a.key)} />
               ))}
             </AnimatePresence>
           </div>
@@ -79,6 +88,22 @@ export function ComposerAttachments({ items, onRemove, visionWarning }: ChipsPro
                 </span>
               </motion.div>
             )}
+            {scan && (
+              <motion.div
+                key="scan"
+                className="att-warn"
+                role="note"
+                initial={{ opacity: 0, y: -4, height: 0, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, y: 0, height: 'auto', filter: 'blur(0px)' }}
+                exit={{ opacity: 0, y: -4, height: 0, filter: 'blur(4px)' }}
+                transition={soft}
+              >
+                <span className="att-warn__pill">
+                  <EyeOff size={12} aria-hidden />
+                  {scan.scans === scan.pages ? 'This PDF is a scan' : `${pageCount(scan.scans)} of this PDF ${scan.scans === 1 ? 'is a scan' : 'are scans'}`}: only a model with the eye can read {scan.scans === scan.pages ? 'it' : scan.scans === 1 ? 'that page' : 'those'}
+                </span>
+              </motion.div>
+            )}
           </AnimatePresence>
         </motion.div>
       )}
@@ -88,12 +113,12 @@ export function ComposerAttachments({ items, onRemove, visionWarning }: ChipsPro
 
 function AttachChip({ item, warn, onRemove }: { item: PendingAttachment; warn: boolean; onRemove: () => void }) {
   const saving = item.status === 'saving'
-  const label = `${item.name}, ${formatBytes(item.size)}${saving ? ', saving' : ''}`
+  const label = `${item.name}, ${item.kind === 'pdf' && item.pages ? `${pageCount(item.pages)}, ` : ''}${formatBytes(item.size)}${saving ? ', saving' : ''}`
   return (
     <motion.div
       layout
       role="listitem"
-      className={`att-chip att-chip--${item.kind} ${saving ? 'att-chip--saving' : ''} ${warn ? 'att-chip--warn' : ''}`}
+      className={`att-chip att-chip--${item.kind === 'image' ? 'image' : 'text'} ${saving ? 'att-chip--saving' : ''} ${warn ? 'att-chip--warn' : ''}`}
       title={label}
       aria-label={label}
       initial={{ opacity: 0, scale: 0.4, rotate: -8 }}
@@ -110,7 +135,7 @@ function AttachChip({ item, warn, onRemove }: { item: PendingAttachment; warn: b
           </span>
           <span className="att-chip__text">
             <span className="att-chip__name">{item.name}</span>
-            <span className="att-chip__size">{formatBytes(item.size)}</span>
+            <span className="att-chip__size">{sizeLabel(item)}</span>
           </span>
         </>
       )}
@@ -174,7 +199,7 @@ export function DropOverlay({ show, full }: { show: boolean; full: boolean }) {
               {full ? 'This message is full' : 'Drop to attach'}
             </motion.p>
             <motion.p className="drop__sub" initial={{ y: 10, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ ...soft, delay: 0.13 }}>
-              {full ? 'A message can carry at most 10 files' : 'Images and text files · up to 10 per message'}
+              {full ? 'A message can carry at most 10 files' : 'Images, PDFs and text files · up to 10 per message'}
             </motion.p>
           </motion.div>
         </motion.div>
@@ -233,7 +258,7 @@ export function MessageAttachments({ msgId, items }: { msgId: string; items: Att
                 <FileIcon name={a.name} size={14} />
               </span>
               <span className="msg-file__name">{a.name}</span>
-              <span className="msg-file__size">{formatBytes(a.size)}</span>
+              <span className="msg-file__size">{sizeLabel(a)}</span>
             </span>
           ))}
         </div>
