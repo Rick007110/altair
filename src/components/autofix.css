@@ -1,0 +1,134 @@
+/* The preview check in the chat: the automatic message's card and the note under a reply. */
+.afx {
+  width: 100%;
+  max-width: 560px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.msg--user .afx {
+  width: auto;
+  min-width: min(340px, 100%);
+}
+
+.msg--assistant .afx {
+  margin-top: 10px;
+}
+
+.afx__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+}
+
+.afx__head {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 9px 6px 9px 12px;
+  border-radius: 12px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  transition: color 0.2s;
+}
+
+.afx__head:hover {
+  color: var(--text);
+}
+
+.afx__head:focus-visible {
+  outline: 2px solid var(--a2);
+  outline-offset: -2px;
+}
+
+.afx__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--a1);
+}
+
+.afx--warn .afx__icon {
+  color: var(--a4);
+}
+
+.afx__title {
+  flex: 1;
+  min-width: 0;
+}
+
+.afx__chev {
+  display: grid;
+  flex: none;
+  color: var(--muted);
+}
+
+.afx__fix {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid var(--border-2);
+  border-radius: 9px;
+  background: rgba(var(--ink), 0.06);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 0.2s;
+}
+
+.afx__fix:hover {
+  background: rgba(var(--ink), 0.12);
+}
+
+.afx__fix:focus-visible {
+  outline: 2px solid var(--a2);
+  outline-offset: 2px;
+}
+
+.afx__body {
+  overflow: hidden;
+}
+
+.afx__list {
+  display: grid;
+  gap: 10px;
+  max-height: 280px;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+  overflow: auto;
+  list-style: none;
+}
+
+.afx__kind {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.afx__text {
+  margin: 3px 0 0;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.afx-quiet {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}

@@ -1,6 +1,7 @@
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import type { Effort, ModelInfo, ProviderProblem, ProviderState, Stats } from './types'
 import { isClaudeModel } from './providers'
+import type { RawProblem } from './autofix'
 
 /** A tool as the model sees it (see docs/CONTRACT-tools.md §2). */
 export type ToolDef = { name: string; description: string; parameters: Record<string, unknown> }
@@ -504,6 +505,19 @@ export const previewRefresh = (kind: 'css' | 'html', paths?: string[]) => call<n
 export const previewScroll = (a: { x?: number; y?: number; selector?: string }) => call<{ scrollX: number; scrollY: number }>('preview_scroll', a)
 export const previewInspect = (selector: string) => call<PreviewInspect>('preview_inspect', { selector })
 export const previewConsole = (since?: number) => call<{ entries: ConsoleEntry[]; cursor: number }>('preview_console', { since })
+/** What went wrong in the page that shows now (docs: `lib/autofix.ts`). */
+export interface PreviewProblems {
+  entries: RawProblem[]
+  cursor: number
+  doc: number
+  url: string
+  unreachable: boolean
+  status: number
+  overlay: string | null
+}
+export const previewProblems = () => call<PreviewProblems>('preview_problems')
+/** A clean screenshot for before/after, at `view`'s size and scroll position. 409 when the page can't get that size. */
+export const previewCompareShot = (view?: PreviewRect) => call<PreviewShot>('preview_compare_shot', { view })
 export const previewPick = (on: boolean) => call<void>('preview_pick', { on })
 export const previewState = () => call<PreviewPageState>('preview_state')
 /** A ruler guide drawn over the page: `h` a horizontal line at viewport y = pos, `v` a vertical one at x = pos (page CSS px). */

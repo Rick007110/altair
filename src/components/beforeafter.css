@@ -1,0 +1,257 @@
+/* Before and after a reply's changes: the thumbnail and the viewer. */
+.ba-thumb {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: fit-content;
+  margin-top: 10px;
+  padding: 6px 13px 6px 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.ba-thumb:hover {
+  border-color: var(--border-2);
+  color: var(--text);
+}
+
+.ba-thumb:focus-visible,
+.ba-bar button:focus-visible {
+  outline: 2px solid var(--a2);
+  outline-offset: 2px;
+}
+
+.ba-thumb__pics {
+  position: relative;
+  width: 92px;
+  height: 58px;
+  border-radius: 8px;
+  background: rgba(var(--ink), 0.06);
+  overflow: hidden;
+}
+
+.ba-thumb__pics img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.ba-thumb__after {
+  clip-path: inset(0 0 0 50%);
+}
+
+.ba-thumb__pics i {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--a2);
+}
+
+.ba-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ba-view__scrim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+.ba-view__stage {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  width: 100%;
+  min-height: 0;
+  padding: 48px 36px 14px;
+  pointer-events: none;
+}
+
+.ba-view__stage > * {
+  position: relative;
+  pointer-events: auto;
+}
+
+.ba-slide {
+  /* As big as fits, in the picture's own shape, and never bigger than the picture. */
+  width: min(100%, calc((100vh - 136px) * var(--w) / var(--h)), calc(var(--w) * 1px));
+  aspect-ratio: var(--w) / var(--h);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--border-2), 0 30px 80px -20px rgba(var(--shade), 0.6);
+  cursor: ew-resize;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.ba-slide img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top;
+}
+
+.ba-slide__before {
+  clip-path: inset(0 calc(100% - var(--at)) 0 0);
+}
+
+.ba-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--a2);
+  outline: none;
+}
+
+.ba-divider span {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--a2);
+  border-radius: 50%;
+  background: var(--surface-solid);
+  color: var(--text);
+}
+
+.ba-divider:focus-visible span {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--a2) 45%, transparent);
+}
+
+.ba-tag,
+.ba-both figcaption {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ba-tag {
+  position: absolute;
+  top: 10px;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+
+.ba-tag--l {
+  left: 10px;
+}
+
+.ba-tag--r {
+  right: 10px;
+}
+
+.ba-both {
+  display: flex;
+  gap: 18px;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.ba-both figure {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin: 0;
+}
+
+.ba-both img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--border-2);
+  object-fit: contain;
+}
+
+.ba-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 32px);
+  margin-bottom: 20px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--border-2);
+  border-radius: 14px;
+  background: var(--surface-solid);
+}
+
+.ba-bar__url {
+  min-width: 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ba-bar__modes {
+  display: flex;
+  flex: none;
+  gap: 3px;
+}
+
+.ba-bar__modes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 12.5px;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.ba-bar__modes button:hover {
+  color: var(--text);
+}
+
+.ba-bar__modes button[aria-pressed='true'] {
+  background: rgba(var(--ink), 0.1);
+  color: var(--text);
+}
+
+.ba-bar__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+
+.ba-bar__close:hover {
+  background: rgba(var(--ink), 0.1);
+}

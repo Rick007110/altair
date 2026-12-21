@@ -9,7 +9,7 @@ import { activeTools, runTool, toolByName, type ShownPreview, type ToolCtx } fro
 import { decide, requestApproval } from './lib/approvals'
 import { withMcpLine } from './lib/mcp'
 import { isClaudeModel, providerMeta, providerName, providerOf } from './lib/providers'
-import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
+import { NEW_TITLE, uid, type Attachment, type Chat, type ChatPreview, type ModelInfo, type Msg, type PageError, type Pick, type PreviewDevice, type ProviderProblem, type ProviderState, type Recording, type Round, type ToolRun } from './lib/types'
 import { attachmentIds, buildParts, recordingIds, removeAttachments } from './lib/attachments'
 import { forgetClips, recordingParts } from './lib/recording'
 import { Background } from './components/Background'
@@ -40,6 +40,8 @@ import { useCoverPreview } from './lib/previewCover'
 import { projectInstructions } from './lib/projectInstructions'
 import { chatToMarkdown } from './lib/exportChat'
 import { exportMarkdownFile, onFileSaved } from './lib/exportFile'
+import { asked, fixRequest, newChain, nextStep, signature, triesInChat, type FixChain } from './lib/autofix'
+import { ReplyWatch } from './lib/afterReply'
 import { requestSearchFocus } from './components/Sidebar'
 import { useTheme } from './lib/theme'
 import { useShortcut } from './lib/shortcut'
@@ -73,6 +75,12 @@ const sameOrigin = (a: string, b: string) => {
   } catch {
     return false
   }
+}
+
+/** The user is busy with the message box: typing, dictating, or with files or picks in it. */
+const composerBusy = () => {
+  const box = document.querySelector('.composer-wrap')
+  return Boolean(box?.querySelector('textarea')?.value.trim() || box?.querySelector('.composer__voice, .att-row'))
 }
 
 /** Chat titles made without a model: at most this many characters. */
@@ -184,6 +192,11 @@ export default function App() {
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   const abortRef = useRef<AbortController | null>(null)
+  /** The reply whose preview is being checked (lib/afterReply.ts); a new reply ends that. */
+  const [checking, setChecking] = useState<string | null>(null)
+  const checkTicket = useRef(0)
+  /** Per chat: the automatic fixes asked for since the user's last own message. */
+  const fixChains = useRef(new Map<string, FixChain>())
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const composer = useRef<ComposerHandle>(null)
@@ -546,6 +559,12 @@ export default function App() {
     let failed = false
     abortRef.current = ac
     setStreaming({ chatId, msgId })
+    // Whatever was still being checked is over: the user (or a fix) went on.
+    checkTicket.current++
+    setChecking(null)
+    const watch = new ReplyWatch(() => settingsRef.current.beforeAfter)
+    /** Set when the reply ended by itself; `cut` when it hit a limit. */
+    let ended: 'ok' | 'cut' | null = null
 
     const model = settings.model
     const light = lightFor(model)
@@ -562,8 +581,10 @@ export default function App() {
     // them it offers no tools at all.
     // A link in the message keeps "Read a web page" even in light mode: without it a small model
     // can't see the page and makes up an answer about it.
-    const lastAsk = [...history].reverse().find((m) => m.role === 'user')?.content ?? ''
-    const hasLink = /https?:\/\/\S/i.test(lastAsk)
+    const lastUser = [...history].reverse().find((m) => m.role === 'user')
+    const lastAsk = lastUser?.content ?? ''
+    // An automatic fix names the page's own address; that's no link to read.
+    const hasLink = !lastUser?.auto && /https?:\/\/\S/i.test(lastAsk)
     const offeredTools = () =>
       activeTools(settings.tools, Boolean(workspace), previewOpen, recordings.size > 0).filter((t) => {
         const def = toolByName(t.name)
@@ -840,7 +861,13 @@ export default function App() {
               root: workspace,
               runId: r.id,
               checkpoint,
-              changed: fileChanged,
+              beforeChange: async () => {
+                if (activeIdRef.current === chatId) await watch.beforeChange().catch(() => {})
+              },
+              changed: (path, snapshot) => {
+                fileChanged(path, snapshot)
+                watch.changed()
+              },
               approve: async (info) => {
                 const w0 = performance.now()
                 runs[i] = { ...runs[i], status: 'waiting' }
@@ -918,6 +945,7 @@ export default function App() {
         for (const r of runs) extra.push(toolResult(r, toolImages.get(r.id)))
       }
 
+      ended = stop === 'refusal' || stop === 'max_tokens' || stop === 'length' || stop === 'tool_rounds' ? 'cut' : 'ok'
       const { stats } = result
       patchMsg(chatId, msgId, {
         rounds: rounds.length ? copyRounds() : undefined,
@@ -976,7 +1004,78 @@ export default function App() {
         title: () => chatsRef.current.find((c) => c.id === chatId)?.title,
         busy: () => streamingRef.current?.chatId === chatId,
       })
+      // Never after Stop (a stopped stream ends without an error). A fix that changed nothing is
+      // looked at too: then it says what is left.
+      if (ended && !ac.signal.aborted && (changedFiles.length || lastUser?.auto) && activeIdRef.current === chatId) void afterReply(chatId, msgId, history, watch, ended === 'cut')
     }
+  }
+
+  /**
+   * A reply changed files: once the preview has settled, look for errors the reply caused and
+   * compare how the page looks (lib/afterReply.ts), then ask for a fix, offer one, or say it's clean.
+   */
+  const afterReply = async (chatId: string, msgId: string, history: Msg[], watch: ReplyWatch, cut: boolean) => {
+    if (!getPreviewLive().open) return
+    const ticket = ++checkTicket.current
+    const alive = () => ticket === checkTicket.current && activeIdRef.current === chatId
+    const message = () => chatsRef.current.find((c) => c.id === chatId)?.messages.find((m) => m.id === msgId)
+    setChecking(msgId)
+    try {
+      const last = history[history.length - 1]
+      const auto = last?.auto === 'fix' ? last : undefined
+      let chain = auto ? fixChains.current.get(chatId) : undefined
+      if (!chain) {
+        // A message from the user starts over. A fix from before Altair restarted: the errors it
+        // is about were in the page when it began, but they do count.
+        const fixing = new Set(auto?.check?.errors.map(signature))
+        chain = { ...newChain((watch.before ?? []).filter((s) => !fixing.has(s)), triesInChat(history)), asked: [...fixing] }
+        fixChains.current.set(chatId, chain)
+      }
+      const found = await watch.check(chain.before, alive).catch(() => null)
+      if (!found || !alive()) return
+      const compare = settingsRef.current.beforeAfter ? await watch.compare(alive).catch(() => null) : null
+      if (compare) {
+        if (message()) patchMsg(chatId, msgId, { compare })
+        else removeAttachments([compare.before.id, compare.after.id])
+      }
+      if (!alive() || !message() || message()?.checkpoint?.undone) return
+      const { errors, url } = found
+      const step = nextStep(errors, chain, { on: settingsRef.current.autoFix, unfinished: cut, userBusy: composerBusy(), chatOpen: alive() })
+      if (step === 'clean') patchMsg(chatId, msgId, { check: { state: 'clean', errors: [] } })
+      else if (step === 'fix') askFixRef.current(chatId, errors, url)
+      else if (step === 'offer') patchMsg(chatId, msgId, { check: { state: 'found', errors, url } })
+      else if (step === 'give-up') patchMsg(chatId, msgId, { check: { state: 'left', errors, url, tries: chain.tries } })
+    } finally {
+      if (ticket === checkTicket.current) setChecking(null)
+    }
+  }
+
+  /** Asks the model to fix the preview's errors, as a message with `auto: 'fix'`. */
+  const askFix = (chatId: string, errors: PageError[], url: string) => {
+    const chat = chatsRef.current.find((c) => c.id === chatId)
+    if (!chat || abortRef.current || !settings.model) return
+    const chain = asked(fixChains.current.get(chatId) ?? newChain(), errors)
+    fixChains.current.set(chatId, chain)
+    const now = Date.now()
+    const ask: Msg = { id: uid(), role: 'user', content: fixRequest(errors, url, chain.tries), auto: 'fix', check: { state: 'asked', errors, url }, createdAt: now }
+    const asst: Msg = { id: uid(), role: 'assistant', content: '', model: settings.model, createdAt: now + 1 }
+    // The message takes the place of the note with the button.
+    // From the newest state: the before/after pictures may have been added a moment ago.
+    const clear = (m: Msg) => (m.role === 'assistant' && m.check?.errors.length ? { ...m, check: undefined } : m)
+    setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, messages: [...c.messages.map(clear), ask, asst], updatedAt: now } : c)))
+    void run(chatId, [...chat.messages, ask], asst.id, chat.workspace, chat.preview)
+  }
+  // Called long after the render its reply started in: always the latest one (model, settings).
+  const askFixRef = useRef(askFix)
+  askFixRef.current = askFix
+
+  /** "Fix these errors": the user asks, so the tries start over. */
+  const fixNow = (msg: Msg) => {
+    if (!activeChat || streaming || !msg.check) return
+    const chain = fixChains.current.get(activeChat.id)
+    if (chain) fixChains.current.set(activeChat.id, { ...chain, tries: 0 })
+    pinned.current = true
+    askFix(activeChat.id, msg.check.errors, msg.check.url ?? activeChat.preview?.url ?? '')
   }
 
   const send = (text: string, skill?: string, attachments?: Attachment[], picks?: Pick[], recording?: Recording) => {
@@ -1353,6 +1452,8 @@ export default function App() {
                             isLast={m === lastMsg}
                             onRegenerate={m.role === 'assistant' && m === lastMsg ? regenerate : undefined}
                             visuals={settings.visuals}
+                            checking={checking === m.id}
+                            onFix={m === lastMsg && m.check?.errors.length && !isStreaming ? () => fixNow(m) : undefined}
                           />
                         ))}
                       </motion.div>

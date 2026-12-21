@@ -107,6 +107,8 @@ export interface ToolCtx {
   recordings?: Map<string, Recording>
   /** The reply's undo point id (made on the first file change; docs/CONTRACT-changes.md §3). */
   checkpoint?: () => string
+  /** Awaited right before a file changes (the preview's "before" picture; never throws). */
+  beforeChange?: () => Promise<void>
   /** A file the reply changed, as Rust named it; `snapshot: false` when it can't be undone. */
   changed?: (path: string, snapshot: boolean) => void
   /** Opens the chat's preview panel at a local address and waits until the page shows (open_preview). */
@@ -767,6 +769,7 @@ function workspaceTools(): Tool[] {
         const args = { path: String(a.path), content: String(a.content) }
         const preview = await previewWrite(ctx.root!, args)
         if (!ctx.skipAsk('write_file') && !(await ctx.approve({ kind: 'file', tool: 'write_file', preview }))) throw new Error(DECLINED)
+        await ctx.beforeChange?.()
         const w = await applyWrite(ctx.root!, { ...args, hash: preview.hash, checkpoint: ctx.checkpoint?.() })
         ctx.changed?.(w.path, w.snapshot !== false)
         previewFilesChanged([w.path])
@@ -800,6 +803,7 @@ function workspaceTools(): Tool[] {
         const args = { path: String(a.path), oldText: String(a.old_text), newText: String(a.new_text), replaceAll: a.replace_all === true }
         const preview = await previewEdit(ctx.root!, args)
         if (!ctx.skipAsk('edit_file') && !(await ctx.approve({ kind: 'file', tool: 'edit_file', preview }))) throw new Error(DECLINED)
+        await ctx.beforeChange?.()
         const w = await applyEdit(ctx.root!, { ...args, hash: preview.hash, checkpoint: ctx.checkpoint?.() })
         ctx.changed?.(w.path, w.snapshot !== false)
         previewFilesChanged([w.path])

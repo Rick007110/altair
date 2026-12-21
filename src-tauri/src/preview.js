@@ -999,6 +999,39 @@
       return replaced ? 'patched-' + replaced : 'patched';
     },
     hold,
+    // Resolves once the page has painted twice (or after a moment, while it's hidden).
+    painted() {
+      return new Promise((resolve) => {
+        const t = setTimeout(() => resolve(true), 200);
+        requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(t), resolve(true))));
+      });
+    },
+    // The page's own HTTP status and the text of a dev server's error overlay.
+    health() {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const text = (n) => ((n && (n.innerText || n.textContent)) || '').trim();
+      let overlay = '';
+      try {
+        // Vite (also Astro, SvelteKit, Nuxt): a custom element with an open shadow root.
+        for (const el of document.querySelectorAll('vite-error-overlay')) {
+          const root = el.shadowRoot;
+          if (!root) continue;
+          overlay = ['.message', '.file', '.frame'].map((s) => text(root.querySelector(s))).filter(Boolean).join('\n') || text(root);
+        }
+        // Next.js: its portal is always there, the dialog only with an error.
+        if (!overlay)
+          for (const el of document.querySelectorAll('nextjs-portal')) {
+            const dialog = el.shadowRoot && el.shadowRoot.querySelector('[data-nextjs-dialog], [role=dialog]');
+            if (dialog) overlay = text(dialog);
+          }
+        // webpack-dev-server and Create React App: an iframe on the page's own address.
+        if (!overlay) {
+          const frame = document.querySelector('iframe#webpack-dev-server-client-overlay, iframe#react-error-overlay');
+          if (frame) overlay = text(frame.contentDocument && frame.contentDocument.body);
+        }
+      } catch {}
+      return { status: (nav && nav.responseStatus) || 0, overlay: overlay || null };
+    },
   };
 
   Object.defineProperty(window, '__altair', { value: api });

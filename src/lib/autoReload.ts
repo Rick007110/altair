@@ -24,7 +24,7 @@ export const setAutoReload = (on: boolean) => {
 }
 
 /** Live reload and HMR clients announce their updates in the console. */
-const HMR = /\[vite\]|\[hmr\]|hot update|hot-update|fast refresh|\[webpack|\[wds\]|livereload|\[next\]|\[astro\]/i
+export const HMR = /\[vite\]|\[hmr\]|hot update|hot-update|fast refresh|\[webpack|\[wds\]|livereload|\[next\]|\[astro\]/i
 
 let timer = 0
 let pending: Promise<void> | null = null
