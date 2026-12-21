@@ -85,7 +85,7 @@ export function chatToMarkdown(chat: Chat, opts: ExportOptions = {}): string {
   for (const m of chat.messages) {
     out.push('---', '')
     if (m.role === 'user') {
-      out.push(`### You · ${when(m.createdAt)}${m.skill ? ` · skill: ${m.skill}` : ''}`, '')
+      out.push(`### ${m.auto === 'fix' ? 'Altair (errors in the preview)' : 'You'} · ${when(m.createdAt)}${m.skill ? ` · skill: ${m.skill}` : ''}`, '')
       if (m.content.trim()) out.push(m.content.trim(), '')
       const files = filesLine(m)
       if (files.length) out.push(...files, '')

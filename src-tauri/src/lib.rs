@@ -796,6 +796,8 @@ pub fn run() {
                 preview::preview_inspect,
                 preview::preview_console,
                 preview::preview_pick,
+                preview::preview_problems,
+                preview::preview_compare_shot,
                 preview::preview_state,
                 preview::preview_guides,
                 preview::find_dev_command,

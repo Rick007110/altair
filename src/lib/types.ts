@@ -44,6 +44,26 @@ export interface BeforeAfter {
   url: string
 }
 
+/** An error in the preview's page, as the UI shows it and the model gets it (docs: `lib/autofix.ts`). */
+export interface PageError {
+  kind: 'exception' | 'console' | 'request' | 'overlay' | 'load'
+  text: string
+  /** The page's own file it points at. */
+  where?: string
+}
+
+/**
+ * The preview after a reply's changes: `clean`, `found` (errors, with a button to have them fixed),
+ * `left` (Altair stopped trying after `tries`), or, on the automatic message itself, `asked`.
+ */
+export interface PreviewCheck {
+  state: 'clean' | 'found' | 'left' | 'asked'
+  errors: PageError[]
+  tries?: number
+  /** The page's address. */
+  url?: string
+}
+
 export interface Msg {
   id: string
   role: Role
@@ -82,6 +102,8 @@ export interface Msg {
   compare?: BeforeAfter
   /** User messages Altair sent by itself, to have errors in the preview fixed. */
   auto?: 'fix'
+  /** What the preview check after this reply found; on an automatic message, what it asks to fix. */
+  check?: PreviewCheck
   createdAt: number
 }
 

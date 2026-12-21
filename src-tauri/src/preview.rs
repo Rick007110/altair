@@ -52,6 +52,9 @@ const CLIP_PAD: f64 = 8.0;
 const MAX_FULL_HEIGHT: f64 = 16_000.0;
 const MAX_CONSOLE: usize = 200;
 const MAX_CONSOLE_TEXT: usize = 2000;
+/// Errors kept for "fix errors automatically", and how much is kept of each.
+const MAX_PROBLEMS: usize = 100;
+const MAX_FRAMES: usize = 12;
 const MAX_TYPE: usize = 20_000;
 const MAX_SELECTOR: usize = 1000;
 /// Guide lines drawn over the page: at most this many, at most this far out (CSS px).
@@ -79,6 +82,12 @@ struct Inner {
     world: Option<i64>,
     console: VecDeque<Entry>,
     last_id: u64,
+    /// Counts the documents the page area showed; `problems` name the one they happened in.
+    doc: u64,
+    /// The document is the browser's own error page: the address couldn't be loaded.
+    unreachable: bool,
+    problems: VecDeque<Problem>,
+    last_problem: u64,
     /// The ruler guides drawn over the page (kept for the next document) and whether they show.
     guides: Vec<GuideLine>,
     guides_visible: bool,
@@ -92,6 +101,43 @@ pub struct Entry {
     text: String,
     /// Milliseconds since the Unix epoch.
     at: u64,
+}
+
+/// Something that went wrong in the page, with where it came from, so the UI can tell the page's
+/// own errors from an extension's or another site's (`lib/autofix.ts`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Problem {
+    id: u64,
+    doc: u64,
+    kind: &'static str,
+    text: String,
+    url: String,
+    frames: Vec<String>,
+}
+
+impl Inner {
+    /// The same problem again in the same document moves to the end instead of filling the list.
+    fn push_problem(&mut self, kind: &'static str, text: &str, url: &str, frames: Vec<String>) {
+        self.last_problem += 1;
+        let p = Problem { id: self.last_problem, doc: self.doc, kind, text: cut(text, MAX_CONSOLE_TEXT), url: cut(url, 1000), frames };
+        self.problems.retain(|o| !(o.doc == p.doc && o.kind == p.kind && o.text == p.text && o.url == p.url));
+        self.problems.push_back(p);
+        while self.problems.len() > MAX_PROBLEMS {
+            self.problems.pop_front();
+        }
+    }
+}
+
+/// The scripts on a CDP stack trace, top first.
+fn stack_urls(trace: &Value) -> Vec<String> {
+    let frames = trace["callFrames"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut urls: Vec<String> = Vec::new();
+    for url in frames.iter().filter_map(|f| f["url"].as_str()).filter(|u| !u.is_empty()) {
+        if urls.len() < MAX_FRAMES && !urls.iter().any(|u| u == url) {
+            urls.push(cut(url, 1000));
+        }
+    }
+    urls
 }
 
 fn inner(app: &AppHandle) -> std::sync::MutexGuard<'_, Inner> {
@@ -271,11 +317,21 @@ async fn attach_devtools(app: &AppHandle, wv: &Webview) -> ApiResult<()> {
     let a = app.clone();
     devtools::subscribe(wv, "Runtime.consoleAPICalled", move |p| {
         let text = p["args"].as_array().map(|args| args.iter().map(remote_text).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        push_console(&a, console_level(p["type"].as_str().unwrap_or("log")), text);
+        let level = console_level(p["type"].as_str().unwrap_or("log"));
+        if level == "error" {
+            inner(&a).push_problem("console", &text, "", stack_urls(&p["stackTrace"]));
+        }
+        push_console(&a, level, text);
     })
     .await?;
     let a = app.clone();
-    devtools::subscribe(wv, "Runtime.exceptionThrown", move |p| push_console(&a, "error", exception_text(&p["exceptionDetails"]))).await?;
+    devtools::subscribe(wv, "Runtime.exceptionThrown", move |p| {
+        let details = &p["exceptionDetails"];
+        let text = exception_text(details);
+        inner(&a).push_problem("exception", &text, details["url"].as_str().unwrap_or_default(), stack_urls(&details["stackTrace"]));
+        push_console(&a, "error", text);
+    })
+    .await?;
     let a = app.clone();
     devtools::subscribe(wv, "Log.entryAdded", move |p| {
         let entry = &p["entry"];
@@ -284,6 +340,11 @@ async fn attach_devtools(app: &AppHandle, wv: &Webview) -> ApiResult<()> {
             Some("warning") => "warn",
             _ => return,
         };
+        if level == "error" {
+            let kind = if entry["source"] == "network" { "request" } else { "log" };
+            let (text, url) = (entry["text"].as_str().unwrap_or_default(), entry["url"].as_str().unwrap_or_default());
+            inner(&a).push_problem(kind, text, url, stack_urls(&entry["stackTrace"]));
+        }
         let mut text = entry["text"].as_str().unwrap_or_default().to_string();
         if let Some(url) = entry["url"].as_str().filter(|u| !u.is_empty() && !text.contains(*u)) {
             text = format!("{text} ({url})");
@@ -323,6 +384,17 @@ async fn attach_devtools(app: &AppHandle, wv: &Webview) -> ApiResult<()> {
                     }
                 }
             });
+        }
+    })
+    .await?;
+    let a = app.clone();
+    devtools::subscribe(wv, "Page.frameNavigated", move |p| {
+        let frame = &p["frame"];
+        // Frames inside the page have a parent.
+        if frame["parentId"].as_str().is_none() {
+            let mut i = inner(&a);
+            i.doc += 1;
+            i.unreachable = frame["unreachableUrl"].as_str().is_some_and(|u| !u.is_empty());
         }
     })
     .await?;
@@ -1132,6 +1204,111 @@ pub async fn preview_console(app: AppHandle, state: State<'_, Preview>, since: O
     Ok(console_since(&state.inner.lock().unwrap(), since))
 }
 
+#[derive(Debug, Serialize)]
+pub struct Problems {
+    entries: Vec<Problem>,
+    /// The last problem's id: later ones are new.
+    cursor: u64,
+    /// The document that shows now.
+    doc: u64,
+    url: String,
+    unreachable: bool,
+    /// The page's own HTTP status (0 = unknown) and a dev server's error overlay, as text.
+    status: u64,
+    overlay: Option<String>,
+}
+
+/// What went wrong in the document that shows now.
+#[tauri::command]
+pub async fn preview_problems(app: AppHandle) -> ApiResult<Problems> {
+    let wv = webview(&app)?;
+    let health = run(&app, &wv, "__altair.health()").await.unwrap_or(Value::Null);
+    let url = read_state(&app).await.url;
+    let i = inner(&app);
+    Ok(Problems {
+        entries: i.problems.iter().filter(|p| p.doc == i.doc).cloned().collect(),
+        cursor: i.last_problem,
+        doc: i.doc,
+        url,
+        unreachable: i.unreachable,
+        status: health["status"].as_u64().unwrap_or(0),
+        overlay: health["overlay"].as_str().map(|s| cut(s, MAX_CONSOLE_TEXT)),
+    })
+}
+
+/// The size and scroll position a before/after pair is taken at (CSS pixels).
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct View {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl View {
+    /// The zoomed page's size is rounded to whole screen pixels.
+    fn fits(&self, m: &Metrics) -> bool {
+        (self.width - m.width).abs() <= 3.0 && (self.height - m.height).abs() <= 3.0
+    }
+
+    fn check(self) -> ApiResult<Self> {
+        let ok = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1_000_000.0);
+        if ok && self.width >= 1.0 && self.height >= 1.0 { Ok(self) } else { Err(api_err(400, "Bad view")) }
+    }
+}
+
+/// A screenshot of what the page shows, without rulers and guides. With `view`: at that scroll
+/// size and scroll position (the user's own are put back afterwards); the device may have been
+/// switched in between. 409 when the page can't get that size: the pictures wouldn't line up.
+#[tauri::command]
+pub async fn preview_compare_shot(app: AppHandle, view: Option<View>) -> ApiResult<Shot> {
+    let wv = webview(&app)?;
+    let view = view.map(View::check).transpose()?;
+    let m = metrics(&app, &wv).await?;
+    let Some(v) = view.filter(|v| !v.fits(&m)) else { return shot_at(&app, &wv, view, &m).await };
+    // The override is in device-independent pixels and includes the scrollbar.
+    let bar = run(&app, &wv, "innerWidth - document.documentElement.clientWidth").await?.as_f64().unwrap_or(0.0).clamp(0.0, 40.0);
+    let z = zoom(&app);
+    let size = json!({ "width": ((v.width + bar) * z).round(), "height": (v.height * z).round(), "deviceScaleFactor": 0, "mobile": false });
+    let taken = async {
+        devtools::call(&wv, "Emulation.setDeviceMetricsOverride", size).await?;
+        let _ = run_quick(&app, &wv, "__altair.painted()").await;
+        // Layouts that follow the width with a transition.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let now = metrics(&app, &wv).await?;
+        if !v.fits(&now) {
+            return Err(api_err(409, "The preview has another size now"));
+        }
+        shot_at(&app, &wv, view, &now).await
+    }
+    .await;
+    let _ = devtools::call(&wv, "Emulation.clearDeviceMetricsOverride", json!({})).await;
+    let _ = run(&app, &wv, &format!("__altair.scroll(null, {}, {})", m.scroll_x, m.scroll_y)).await;
+    taken
+}
+
+/// The viewport at `view`'s scroll position; `m`: the page as it is now.
+async fn shot_at(app: &AppHandle, wv: &Webview, view: Option<View>, m: &Metrics) -> ApiResult<Shot> {
+    let moved = view.filter(|v| (v.x - m.scroll_x).abs() > 1.0 || (v.y - m.scroll_y).abs() > 1.0);
+    without_overlay(app, wv, async {
+        let Some(v) = moved else {
+            let clip = Clip { x: m.scroll_x, y: m.scroll_y, width: m.width, height: m.height };
+            return capture(wv, clip, m, zoom(app), false).await;
+        };
+        run(app, wv, &format!("__altair.scroll(null, {}, {})", v.x, v.y)).await?;
+        let shot = async {
+            // The page paints at the new position first (sticky headers, lazy pictures).
+            let _ = run_quick(app, wv, "__altair.painted()").await;
+            let at = metrics(app, wv).await?;
+            capture(wv, Clip { x: at.scroll_x, y: at.scroll_y, width: at.width, height: at.height }, &at, zoom(app), false).await
+        }
+        .await;
+        let _ = run(app, wv, &format!("__altair.scroll(null, {}, {})", m.scroll_x, m.scroll_y)).await;
+        shot
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn preview_pick(app: AppHandle, state: State<'_, Preview>, on: bool) -> ApiResult<()> {
     let Some(wv) = app.get_webview(LABEL) else {
@@ -1370,6 +1547,43 @@ mod tests {
         assert_eq!(page.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["2", "3"]);
         assert_eq!(page.cursor, 3);
         assert!(console_since(&i, 3).entries.is_empty());
+    }
+
+    #[test]
+    fn problems_are_kept_once_per_document() {
+        let mut i = Inner { doc: 1, ..Inner::default() };
+        i.push_problem("console", "boom", "", vec![]);
+        i.push_problem("exception", "boom", "", vec![]);
+        i.push_problem("console", "boom", "", vec![]);
+        assert_eq!(i.problems.iter().map(|p| (p.id, p.kind)).collect::<Vec<_>>(), [(2, "exception"), (3, "console")]);
+        // The same text after a reload is a new one: it is what tells an error came back.
+        i.doc = 2;
+        i.push_problem("console", "boom", "", vec![]);
+        assert_eq!(i.problems.iter().filter(|p| p.doc == 2).count(), 1);
+        assert_eq!(i.problems.len(), 3);
+        for n in 0..MAX_PROBLEMS * 2 {
+            i.push_problem("console", &format!("error {n}"), "", vec![]);
+        }
+        assert_eq!(i.problems.len(), MAX_PROBLEMS);
+        i.push_problem("console", &"x".repeat(MAX_CONSOLE_TEXT * 2), "", vec![]);
+        assert_eq!(i.problems.back().unwrap().text.chars().count(), MAX_CONSOLE_TEXT + 1);
+    }
+
+    #[test]
+    fn stack_scripts() {
+        let trace = json!({ "callFrames": [
+            { "url": "http://localhost/a.js", "lineNumber": 1 }, { "url": "" }, { "url": "http://localhost/a.js", "lineNumber": 9 }, { "url": "https://cdn.example/x.js" } ] });
+        assert_eq!(stack_urls(&trace), ["http://localhost/a.js", "https://cdn.example/x.js"]);
+        assert!(stack_urls(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn compare_views() {
+        let v = |width: f64, y: f64| View { x: 0.0, y, width, height: 700.0 };
+        assert!(v(390.0, 1200.0).check().is_ok());
+        for bad in [v(0.0, 0.0), v(f64::NAN, 0.0), v(390.0, -1.0), v(390.0, f64::INFINITY)] {
+            assert_eq!(bad.check().unwrap_err().status, 400);
+        }
     }
 
     struct Temp(PathBuf);

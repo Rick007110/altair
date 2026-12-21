@@ -12,6 +12,7 @@ import {
   Palette,
   Plug,
   RefreshCw,
+  SplitSquareHorizontal,
   Shapes,
   ShieldCheck,
   Sparkles,
@@ -233,7 +234,7 @@ export function SettingsPanel(props: Props) {
                 )}
                 {cat === 'tools' && <ToolsPage value={settings.tools} onChange={(t) => set('tools', t)} />}
                 {cat === 'workspace' && <WorkspacePage value={settings.tools} onChange={(t) => set('tools', t)} />}
-                {cat === 'preview' && <PreviewPage value={settings.tools} onChange={(t) => set('tools', t)} />}
+                {cat === 'preview' && <PreviewPage value={settings.tools} onChange={(t) => set('tools', t)} settings={settings} set={set} />}
                 {cat === 'mcp' && (
                   <Card>
                     <McpSettings toast={props.toast} />
@@ -425,7 +426,7 @@ function WorkspacePage({ value, onChange }: ToolsProps) {
   )
 }
 
-function PreviewPage({ value, onChange }: ToolsProps) {
+function PreviewPage({ value, onChange, settings, set }: ToolsProps & { settings: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const [reload, setReload] = useState(autoReloadOn)
   return (
     <>
@@ -444,6 +445,16 @@ function PreviewPage({ value, onChange }: ToolsProps) {
               setReload(!reload)
             }}
           />
+        </Row>
+        <Row
+          icon={Wrench}
+          title="Fix errors automatically"
+          help="After a reply that changed files, Altair checks the open preview for new errors and asks the AI to fix them, at most twice per message. Off shows a button instead."
+        >
+          <Switch on={settings.autoFix} label="Fix errors automatically" onToggle={() => set('autoFix', !settings.autoFix)} />
+        </Row>
+        <Row icon={SplitSquareHorizontal} title="Before and after" help="Keeps a picture of the page from before and after each reply that changed it, so you can compare them.">
+          <Switch on={settings.beforeAfter} label="Before and after" onToggle={() => set('beforeAfter', !settings.beforeAfter)} />
         </Row>
       </Card>
       <Card title="Tools in the preview" help="Offered while the chat’s preview is open. They never ask: they only act inside the local page.">

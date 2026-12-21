@@ -198,7 +198,7 @@ export function removeAttachments(ids: string[]) {
 
 /**
  * Every file a chat's messages keep: attachments, the crops of picked elements, tool
- * screenshots, and a recording's thumbnail and overview frames.
+ * screenshots, a recording's thumbnail and overview frames, and the before/after pictures.
  */
 export const attachmentIds = (messages: Msg[]) =>
   messages.flatMap((m) => [
@@ -206,6 +206,7 @@ export const attachmentIds = (messages: Msg[]) =>
     ...(m.picks?.flatMap((p) => (p.attachmentId ? [p.attachmentId] : [])) ?? []),
     ...(m.rounds?.flatMap((r) => r.tools.flatMap((t) => t.images?.map((a) => a.id) ?? [])) ?? []),
     ...(m.recording ? [m.recording.poster, ...(m.recording.overview ?? [])].filter(Boolean) : []),
+    ...(m.compare ? [m.compare.before.id, m.compare.after.id] : []),
   ])
 
 /** The screen recordings a chat's messages keep (their folders live in Rust). */

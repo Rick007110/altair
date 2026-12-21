@@ -14,6 +14,8 @@ import { findSkill, getSkills } from '../lib/skills'
 import { MessageAttachments } from './Attachments'
 import { MessagePicks } from './canvas/Picks'
 import { RecordingPlayer } from './canvas/RecordingPlayer'
+import { AutoFixCard, PreviewCheckNote } from './AutoFix'
+import { BeforeAfter } from './BeforeAfter'
 import { ErrorExtras } from './ErrorExtras'
 import './skills/skillMenu.css'
 
@@ -38,9 +40,13 @@ interface Props {
   onRegenerate?: () => void
   /** Draw diagrams, charts and widgets; off shows their blocks as plain code. */
   visuals?: boolean
+  /** The preview is being checked after this reply. */
+  checking?: boolean
+  /** Asks the model to fix the errors the check found. */
+  onFix?: () => void
 }
 
-export const Message = memo(function Message({ msg, streaming, isLast, onRegenerate, visuals = true }: Props) {
+export const Message = memo(function Message({ msg, streaming, isLast, onRegenerate, visuals = true, checking = false, onFix }: Props) {
   // Only messages created just now fly in; history appears instantly.
   const [fresh] = useState(() => Date.now() - msg.createdAt < 4000)
 
@@ -57,8 +63,9 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
         {msg.attachments?.length ? <MessageAttachments msgId={msg.id} items={msg.attachments} /> : null}
         {msg.picks?.length ? <MessagePicks msgId={msg.id} picks={msg.picks} /> : null}
         {msg.recording ? <RecordingPlayer msgId={msg.id} rec={msg.recording} /> : null}
-        {msg.content && <div className="bubble">{msg.content}</div>}
-        {msg.content && (
+        {msg.auto === 'fix' ? <AutoFixCard check={msg.check} content={msg.content} /> : null}
+        {msg.content && !msg.auto && <div className="bubble">{msg.content}</div>}
+        {msg.content && !msg.auto && (
           <div className="msg__actions msg__actions--user">
             <CopyButton text={msg.content} />
           </div>
@@ -128,6 +135,8 @@ export const Message = memo(function Message({ msg, streaming, isLast, onRegener
         <ReplyNotes msg={msg} streaming={streaming} />
 
         {!streaming && msg.checkpoint ? <ReplyChanges msg={msg} /> : null}
+        {!streaming && msg.compare ? <BeforeAfter pair={msg.compare} /> : null}
+        {!streaming ? <PreviewCheckNote check={msg.check} checking={checking} onFix={onFix} /> : null}
 
         {msg.error && (
           <motion.div className="error-card" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: [-8, 6, -4, 2, 0] }} transition={{ duration: 0.45 }}>
