@@ -1130,3 +1130,8 @@
 .auto-reload__text .field-help {
   margin: 2px 0 0;
 }
+
+/* The keys only answer while the card has the keyboard. */
+.approval:not(:focus-within) .approval__btn kbd {
+  display: none;
+}

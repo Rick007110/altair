@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.5 — 2026-12-21
 
 - **Message queue**: keep sending messages while the AI is working. Each one waits above the message box and goes in at the next good moment: between two steps of a task, or when the reply is done. The AI then finishes what it was doing, unless you say otherwise.
 - Edit or remove a queued message, or use **Send now** to stop the reply and send it right away. Stop puts the queue on hold until you send it, and it's still there after a restart.
-- A question for your OK no longer takes over the keyboard while you're typing, so Enter can't allow something by accident.
+- A question for your OK no longer takes over the keyboard while you're in the message box, so a space or Enter can't allow something by accident. Click **Allow once**, or press Shift+Tab to reach the card.
 
 ## 0.7.0 — 2026-12-21
 
