@@ -11,9 +11,9 @@ type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void
 /* ---------- Theme ---------- */
 
 const THEMES: { id: Settings['theme']; label: string; help: string }[] = [
-  { id: 'dark', label: 'Dark', help: 'Night sky' },
+  { id: 'system', label: 'Automatic', help: 'Follows Windows' },
   { id: 'light', label: 'Light', help: 'Cool paper' },
-  { id: 'system', label: 'Same as Windows', help: 'Follows along' },
+  { id: 'dark', label: 'Dark', help: 'Night sky' },
 ]
 
 /** Altair's window in miniature, always in the look it stands for. */

@@ -14,7 +14,7 @@ export const defaultSettings: Settings = {
   tools: { enabled: true, off: [], askWrites: true },
   visuals: true,
   localLight: true,
-  theme: 'dark',
+  theme: 'system',
   notifyDone: true,
   notifyApproval: true,
   shortcut: 'Ctrl+Shift+Space',

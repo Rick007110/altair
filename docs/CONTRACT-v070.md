@@ -35,6 +35,8 @@ Already in `src/lib/types.ts`:
 - `Attachment.kind: 'pdf'`, `Attachment.pages`
 - `Settings.theme`, `notifyDone`, `notifyApproval`, `shortcut`, `voice`, `voiceRate`, `summarize`,
   `autoFix`, `beforeAfter`, each with a default in `storage.ts`
+- `Settings.theme` is `'system'` by default: Altair follows Windows, also for people updating from a
+  version without themes. Settings calls that option "Automatic", next to Light and Dark
 
 Rules that cross sessions:
 

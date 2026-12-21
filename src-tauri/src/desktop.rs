@@ -16,9 +16,10 @@ use tauri::{utils::config::WindowEffectsConfig, window::Effect, AppHandle, Emitt
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Dark,
     Light,
+    /// "Automatic" in Settings: as Windows has it, also when nothing is saved yet.
+    #[default]
     System,
 }
 
@@ -132,7 +133,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// Whether Windows' own setting for apps is light. Unknown counts as dark, Altair's default.
+/// Whether Windows' own setting for apps is light. Windows itself takes a missing one as light.
 #[cfg(windows)]
 fn windows_is_light() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -150,7 +151,7 @@ fn windows_is_light() -> bool {
             &mut size,
         )
     };
-    result == 0 && value != 0
+    result != 0 || value != 0
 }
 
 #[cfg(not(windows))]
@@ -388,8 +389,10 @@ mod tests {
         assert!(!Theme::Dark.is_light(true));
         assert!(Theme::System.is_light(true) && !Theme::System.is_light(false));
         assert_eq!(read_saved(r#"{"theme":"light"}"#).theme, Theme::Light);
-        assert_eq!(read_saved(r#"{"theme":"sepia"}"#).theme, Theme::Dark);
-        assert_eq!(read_saved("not json").theme, Theme::Dark);
+        assert_eq!(read_saved(r#"{"theme":"sepia"}"#).theme, Theme::System);
+        assert_eq!(read_saved("not json").theme, Theme::System);
+        assert_eq!(read_saved("{}").theme, Theme::System);
+        assert_eq!(Desktop::default().theme.into_inner().unwrap(), Theme::System);
         assert_eq!(serde_json::to_string(&Saved { theme: Theme::System }).unwrap(), r#"{"theme":"system"}"#);
     }
 

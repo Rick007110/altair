@@ -46,7 +46,7 @@ function show(look: Look, smooth: boolean) {
   else change()
 }
 
-/** Keeps the window in the chosen theme, and with "Same as Windows" follows Windows live. */
+/** Keeps the window in the chosen theme, and with "Automatic" follows Windows live. */
 export function useTheme(theme: Settings['theme']) {
   useEffect(() => {
     if (!IS_APP) return

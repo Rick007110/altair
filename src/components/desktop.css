@@ -41,7 +41,7 @@
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
-/* "Same as Windows": the light half lies over the dark one, which stops just under its edge. */
+/* "Automatic": the light half lies over the dark one, which stops just under its edge. */
 .theme-mini:has(+ .theme-tile__half) {
   clip-path: polygon(0 0, 60% 0, 44% 100%, 0 100%);
 }
