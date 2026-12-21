@@ -42,7 +42,7 @@ interface Skill {
 
 ## Gallery (built-in, original content written for Harness)
 
-There are about 12 skills people would love, each with a real, useful body of 150–600 words. Ideas:
+There are 26 skills, each with a real, useful body of 150–600 words and a `group` (`build`, `write`, `learn`, `everyday`) that the gallery filters by. The first twelve were:
 
 | Skill | What it does |
 | --- | --- |

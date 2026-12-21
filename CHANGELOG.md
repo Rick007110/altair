@@ -15,6 +15,7 @@
 - **PDFs**: attach, drop or paste one and ask about it. Scanned pages work with models that can see.
 - **Saved prompts**: keep messages you use often, with blanks to fill in. Use the bookmark button or type /.
 - **Read aloud**: the speaker button reads a reply with a Windows voice, free and on your PC.
+- **14 new skills** in the gallery, now sorted by kind: build a website, get design feedback, find a bug, read an official letter, summarize a PDF, research with sources, improve your CV and more.
 - **Tokens and cost**: see what each reply and the whole chat used, with an estimated price for paid models.
 
 **Preview**

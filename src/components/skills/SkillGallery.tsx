@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, Eye, Plus, Search, X } from 'lucide-react'
 import type { Skill } from '../../lib/skills'
-import { GALLERY, SKILL_ICONS, type GallerySkill } from '../../lib/skillGallery'
+import { GALLERY, GALLERY_GROUPS, SKILL_ICONS, type GalleryGroup, type GallerySkill } from '../../lib/skillGallery'
 import type { PreviewItem } from './PreviewSheet'
 import { Burst, useBurst, SkillIcon } from './parts'
+import './skillGallery.css'
 
 interface Props {
   skills: Skill[]
@@ -17,9 +18,11 @@ interface Props {
 /** Ready-made skills: a searchable grid of cards. */
 export function SkillGallery({ skills, onAdd, onPreview, onShow }: Props) {
   const [query, setQuery] = useState('')
+  const [group, setGroup] = useState<GalleryGroup | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const shown = GALLERY.filter((g) => words.every((w) => `${g.name} ${g.tagline} ${g.description}`.toLowerCase().includes(w)))
+  const inGroup = group ? GALLERY.filter((g) => g.group === group) : GALLERY
+  const shown = inGroup.filter((g) => words.every((w) => `${g.name} ${g.tagline} ${g.description}`.toLowerCase().includes(w)))
   const addedIds = new Set(skills.map((s) => s.galleryId).filter(Boolean))
   // Only the first render staggers; filtering just reflows.
   const first = useRef(true)
@@ -68,8 +71,17 @@ export function SkillGallery({ skills, onAdd, onPreview, onShow }: Props) {
           </AnimatePresence>
         </div>
         <span className="sk-gallery__count">
-          {words.length ? `${shown.length} of ${GALLERY.length}` : `${GALLERY.length} skills`} · {addedIds.size} added
+          {words.length || group ? `${shown.length} of ${GALLERY.length}` : `${GALLERY.length} skills`} · {addedIds.size} added
         </span>
+      </div>
+
+      <div className="sk-groups" role="group" aria-label="Kind of skill">
+        {[{ id: null, label: 'All' }, ...GALLERY_GROUPS].map((g) => (
+          <button key={g.label} type="button" className={`sk-group ${group === g.id ? 'sk-group--on' : ''}`} aria-pressed={group === g.id} onClick={() => setGroup(g.id)}>
+            {group === g.id && <motion.span className="sk-group__glow" layoutId="sk-group-glow" transition={{ type: 'spring', stiffness: 480, damping: 36 }} aria-hidden />}
+            <span className="sk-group__label">{g.label}</span>
+          </button>
+        ))}
       </div>
 
       <motion.ul className="sk-grid" layout>
@@ -96,7 +108,7 @@ export function SkillGallery({ skills, onAdd, onPreview, onShow }: Props) {
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
             exit={{ opacity: 0 }}
           >
-            Nothing matches “{query}”. Try another word, or write your own skill in the Write tab.
+            Nothing {group ? 'here ' : ''}matches “{query}”. Try another word{group ? ' or All' : ''}, or write your own skill in the Write tab.
           </motion.p>
         )}
       </AnimatePresence>

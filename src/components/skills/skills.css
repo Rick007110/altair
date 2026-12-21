@@ -41,7 +41,8 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 18px 12px 22px;
+  /* The window's own buttons float over the top right corner. */
+  padding: 18px 138px 12px 22px;
 }
 
 .sk-head__title {
