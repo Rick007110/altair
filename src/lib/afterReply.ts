@@ -84,7 +84,8 @@ export class ReplyWatch {
       this.picture() && s.visible && getRecorder().phase !== 'recording' ? within(previewCompareShot(), BEFORE_MS) : null,
       within(previewConsole(), BEFORE_MS),
     ])
-    if (shot) this.shot = { shot, url: s.url, device: s.device }
+    // A browser's "can't reach this page" is nothing to compare with.
+    if (shot && !problems?.unreachable) this.shot = { shot, url: s.url, device: s.device }
     if (log) this.console = log.cursor
     if (!problems) {
       this.slow = true
@@ -201,6 +202,7 @@ export class ReplyWatch {
     if (!(await waitForPreview((s) => s.visible || !s.open, 3000))) return null
     const s = getPreviewLive()
     if (!alive() || !s.open || !samePage(s.url, b.url) || !b.shot.viewport) return null
+    if ((await within(previewProblems(), 2000))?.unreachable) return null
     const after = await within(previewCompareShot(b.shot.viewport), 5000)
     if (!after || !alive()) return null
     const [one, two] = await Promise.all([bitmap(b.shot), bitmap(after)])
