@@ -359,9 +359,11 @@ export default function App() {
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 90
-    // Any upward scroll by the user unpins; reaching the bottom pins again.
-    if (el.scrollTop < lastTop.current - 2) pinned.current = false
+    const left = el.scrollHeight - el.scrollTop - el.clientHeight
+    const near = left < 90
+    // Any upward scroll by the user unpins; reaching the bottom pins again. When the thread gets
+    // shorter (a note goes away) the view moves up too, but it stays at the very bottom.
+    if (el.scrollTop < lastTop.current - 2 && left > 2) pinned.current = false
     else if (near) pinned.current = true
     lastTop.current = el.scrollTop
     setAtBottom(near)

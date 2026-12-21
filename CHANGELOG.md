@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.0 — 2026-12-21
+
+**Chats**
+
+- **Edit a message** you sent and resend it, in place or in a new branch.
+- **Branch a chat** from any message to try another direction. The original stays as it was.
+- **Pin chats** to the top of the sidebar.
+- **Back up and restore**: put your chats, files, skills, prompts and settings in one file and open it on another PC. API keys are never in it.
+- **Long chats are summarized**: when a chat gets too long, the oldest messages are condensed instead of left out. You can read the summary.
+
+**Writing and reading**
+
+- **PDFs**: attach, drop or paste one and ask about it. Scanned pages work with models that can see.
+- **Saved prompts**: keep messages you use often, with blanks to fill in. Use the bookmark button or type /.
+- **Read aloud**: the speaker button reads a reply with a Windows voice, free and on your PC.
+- **Tokens and cost**: see what each reply and the whole chat used, with an estimated price for paid models.
+
+**Preview**
+
+- **Errors are fixed automatically**: after the AI changes files, Altair checks the preview for new errors and asks for a fix, at most twice per message.
+- **Before and after**: compare how the page looked before and after a reply, with a slider or side by side.
+
+**GitHub**
+
+- **Connect GitHub** in Settings → Workspace, with the sign-in already on your PC or a token.
+- **Push, pull and branches** in the Changes panel, or put a new project on GitHub. Altair never force pushes, and switching branches never loses unsaved work.
+
+**Windows**
+
+- **Light theme**: Altair now follows the light or dark setting of Windows. Pick Light or Dark yourself in Settings → Appearance.
+- **Notifications** when a reply is done or needs your OK while you're in another window.
+- **Ctrl+Shift+Space** opens Altair from anywhere while it's running. Change it in Settings → Assistant.
+
 ## 0.6.2 — 2026-12-20
 
 - **New Settings**: a window with categories (Assistant, Appearance, Providers, Tools, Workspace, Preview, MCP servers, Updates, Data) instead of one long list. Settings reopens on the page you left.
