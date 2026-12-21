@@ -123,6 +123,46 @@ impl Item {
     }
 }
 
+/// What's wrong with a file's contents, if anything. Saving and restoring check the same things, so
+/// a damaged file on this PC can't end up in a backup that then won't restore.
+fn wrong_with(item: &Item, bytes: &[u8]) -> Option<&'static str> {
+    let ok = match item {
+        Item::Attachment { ext, .. } => {
+            return (!MIMES.iter().any(|m| attachments::check(m, bytes).is_ok_and(|(_, e)| e == ext))).then_some("attachment");
+        }
+        Item::Recording { id, file } => match file {
+            RecFile::Frame(_) => attachments::magic_ok("image/jpeg", bytes).then_some(()).ok_or("picture"),
+            RecFile::Timeline => serde_json::from_slice::<IgnoredAny>(bytes).map(|_| ()).map_err(|_| "timeline"),
+            RecFile::Meta => {
+                serde_json::from_slice::<recording::Meta>(bytes).ok().filter(|m| m.id == *id).map(|_| ()).ok_or("description")
+            }
+            // Only its first bytes are needed: it can be 200 MB.
+            RecFile::Clip => recording::is_webm(bytes).then_some(()).ok_or("video"),
+        },
+        _ => Ok(()),
+    };
+    ok.err()
+}
+
+/// Whether a file on this PC can go in a backup.
+fn can_save(name: &str, path: &Path) -> bool {
+    let Some(item) = item_of(name) else { return false };
+    let read = || -> io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        if file.metadata()?.len() > item.cap() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let mut bytes = Vec::new();
+        if matches!(&item, Item::Recording { file: RecFile::Clip, .. }) {
+            file.take(4).read_to_end(&mut bytes)?;
+        } else {
+            file.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    };
+    read().is_ok_and(|bytes| wrong_with(&item, &bytes).is_none())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Manifest {
@@ -227,9 +267,9 @@ fn write_to<W: Write + Seek>(out: W, src: &Source) -> ApiResult<(W, Saved)> {
     let dir = src.app_data.join("attachments");
     let clips = src.app_data.join("recordings");
     let on_disk = attachment_files(&dir);
-    let (files, gone): (Vec<&str>, Vec<&str>) = unique(src.attachments).into_iter().partition(|id| on_disk.contains_key(*id));
+    let (files, gone): (Vec<&str>, Vec<&str>) = unique(src.attachments).into_iter().partition(|id| on_disk.get(*id).is_some_and(|name| can_save(&format!("attachments/{name}"), &dir.join(name))));
     let (recordings, gone_clips): (Vec<&str>, Vec<&str>) =
-        unique(src.recordings).into_iter().partition(|id| clips.join(id).join("meta.json").is_file());
+        unique(src.recordings).into_iter().partition(|id| can_save(&format!("recordings/{id}/meta.json"), &clips.join(id).join("meta.json")));
     let saved = Saved {
         attachments: files.len() as u64,
         recordings: recordings.len() as u64,
@@ -260,7 +300,10 @@ fn write_to<W: Write + Seek>(out: W, src: &Source) -> ApiResult<(W, Saved)> {
     for id in recordings {
         let clip = clips.join(id);
         for file in clip_files(&clip) {
-            put_file(&mut zip, &format!("recordings/{id}/{file}"), &clip.join(&file))?;
+            let name = format!("recordings/{id}/{file}");
+            if can_save(&name, &clip.join(&file)) {
+                put_file(&mut zip, &name, &clip.join(&file))?;
+            }
         }
     }
     Ok((zip.finish().map_err(save_err)?, saved))
@@ -530,35 +573,24 @@ fn write_err(e: io::Error) -> ApiError {
 }
 
 /// Unpacks one clip file into `dir` and checks it is what its name says.
-fn stage_clip_file(zip: &mut Zip, at: usize, item: &Item, id: &str, file: &RecFile, dir: &Path) -> ApiResult<()> {
+fn stage_clip_file(zip: &mut Zip, at: usize, item: &Item, file: &RecFile, dir: &Path) -> ApiResult<()> {
     let wrong = |what: &str| damaged(format!("a recording's {what} isn't valid"));
     // Up to 200 MB: straight to disk, never whole in memory.
     if *file == RecFile::Clip {
         let path = dir.join("clip.webm");
         copy_entry(zip, at, item.cap(), &mut File::create(&path).map_err(write_err)?)?;
-        let mut head = [0u8; 4];
-        let read = File::open(&path).and_then(|mut f| f.read_exact(&mut head));
-        return if read.is_ok() && recording::is_webm(&head) { Ok(()) } else { Err(wrong("video")) };
+        let mut head = vec![];
+        File::open(&path).and_then(|f| f.take(4).read_to_end(&mut head)).map_err(write_err)?;
+        return wrong_with(item, &head).map_or(Ok(()), |what| Err(wrong(what)));
     }
     let bytes = read_entry(zip, at, item.cap())?;
+    if let Some(what) = wrong_with(item, &bytes) {
+        return Err(wrong(what));
+    }
     let target = match file {
-        RecFile::Frame(name) => {
-            if !attachments::magic_ok("image/jpeg", &bytes) {
-                return Err(wrong("picture"));
-            }
-            dir.join("frames").join(name)
-        }
-        RecFile::Timeline => {
-            serde_json::from_slice::<IgnoredAny>(&bytes).map_err(|_| wrong("timeline"))?;
-            dir.join("timeline.json")
-        }
-        _ => {
-            let meta: recording::Meta = serde_json::from_slice(&bytes).map_err(|_| wrong("description"))?;
-            if meta.id != id {
-                return Err(wrong("description"));
-            }
-            dir.join("meta.json")
-        }
+        RecFile::Frame(name) => dir.join("frames").join(name),
+        RecFile::Timeline => dir.join("timeline.json"),
+        _ => dir.join("meta.json"),
     };
     fs::write(target, bytes).map_err(write_err)
 }
@@ -589,7 +621,7 @@ fn extract_in(app_data: &Path, path: &Path, attachment_ids: &[String], recording
         match item {
             Item::Attachment { id, ext } if want.contains(id.as_str()) => {
                 let bytes = read_entry(&mut zip, at, item.cap())?;
-                if !MIMES.iter().any(|m| attachments::check(m, &bytes).is_ok_and(|(_, e)| e == ext)) {
+                if wrong_with(item, &bytes).is_some() {
                     return Err(damaged(format!("the attachment {id}.{ext} isn't what its name says")));
                 }
                 let name = format!("{id}.{ext}");
@@ -602,7 +634,7 @@ fn extract_in(app_data: &Path, path: &Path, attachment_ids: &[String], recording
                     fs::create_dir_all(dir.join("frames")).map_err(write_err)?;
                     clips.push(id);
                 }
-                stage_clip_file(&mut zip, at, item, id, file, &dir)?;
+                stage_clip_file(&mut zip, at, item, file, &dir)?;
             }
             _ => {}
         }
@@ -885,6 +917,32 @@ mod tests {
         assert_eq!(fs::read(clip.join("frames/0000040.jpg")).unwrap(), JPG);
         assert!(!clip.join("notes.tmp").exists());
         assert!(!to.0.join("restore").exists());
+    }
+
+    #[test]
+    fn damaged_files_stay_out_of_a_backup() {
+        let (from, to) = (Temp::new("hurt"), Temp::new("healed"));
+        filled(&from.0);
+        fs::write(from.0.join("attachments").join(format!("{A}.png")), "not a picture").unwrap();
+        let clip = from.0.join("recordings").join(C);
+        fs::write(clip.join("frames/0000080.jpg"), "").unwrap();
+        fs::write(clip.join("clip.webm"), "??").unwrap();
+        let target = from.0.join("backup.zip");
+        let src = Source {
+            app_data: &from.0,
+            app: "1".into(),
+            chats: "[]",
+            data: "{}",
+            servers: vec![],
+            attachments: &ids(&[A, B]),
+            recordings: &ids(&[C]),
+        };
+        let saved = save_in(&target, &src).unwrap();
+        assert_eq!((saved.attachments, saved.recordings, saved.missing), (1, 1, 1));
+        let done = extract_in(&to.0, &target, &ids(&[A, B]), &ids(&[C])).unwrap();
+        assert_eq!((done.attachments, done.recordings), (ids(&[B]), ids(&[C])));
+        let restored = to.0.join("recordings").join(C);
+        assert!(restored.join("frames/0000040.jpg").is_file() && !restored.join("frames/0000080.jpg").exists() && !restored.join("clip.webm").exists());
     }
 
     #[test]

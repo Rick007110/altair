@@ -8,8 +8,8 @@
   padding: 10px;
   border-radius: 18px 18px 6px 18px;
   background: var(--surface-2);
-  border: 1px solid rgba(77, 141, 255, 0.45);
-  box-shadow: 0 0 0 4px rgba(77, 141, 255, 0.1), 0 14px 34px -18px rgba(var(--shade), 0.6);
+  border: 1px solid color-mix(in srgb, var(--a2) 45%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--a2) 10%, transparent), 0 14px 34px -18px rgba(var(--shade), 0.6);
   transform-origin: bottom right;
 }
 
@@ -58,14 +58,14 @@
 
 .msg-edit__go,
 .backup__go {
-  border-color: rgba(77, 141, 255, 0.55);
-  background: rgba(77, 141, 255, 0.22);
+  border-color: color-mix(in srgb, var(--a2) 55%, transparent);
+  background: color-mix(in srgb, var(--a2) 22%, transparent);
 }
 
 .msg-edit__go:hover,
 .backup__go:hover {
   border-color: var(--a2);
-  background: rgba(77, 141, 255, 0.34);
+  background: color-mix(in srgb, var(--a2) 34%, transparent);
 }
 
 /* ---------- a branch ---------- */
