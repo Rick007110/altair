@@ -10,6 +10,40 @@ export interface Stats {
   ttft?: number
 }
 
+/** Tokens a reply used, added up over all its rounds (docs/CONTRACT-v070.md §2). */
+export interface Usage {
+  input: number
+  output: number
+  /** The part of `input` read from the provider's cache, when it says so. */
+  cached?: number
+  /** Some or all of it is Altair's own estimate: the provider didn't say. */
+  estimated?: boolean
+}
+
+/** A summary of a chat's oldest messages, sent to the model in their place. */
+export interface ChatSummary {
+  text: string
+  /** The id of the last message it covers. */
+  upTo: string
+  model: string
+  createdAt: number
+}
+
+/** The chat a branch was made from. */
+export interface BranchOrigin {
+  chatId: string
+  /** The last message both chats share (its id in the original chat). */
+  msgId: string
+  title: string
+}
+
+/** Screenshots of the preview from before and after a reply's changes; both are attachment files. */
+export interface BeforeAfter {
+  before: Attachment
+  after: Attachment
+  url: string
+}
+
 export interface Msg {
   id: string
   role: Role
@@ -42,6 +76,12 @@ export interface Msg {
   recording?: Recording
   /** Assistant replies that changed files: their undo point (docs/CONTRACT-changes.md §3). */
   checkpoint?: Checkpoint
+  /** Assistant replies: tokens used over all rounds. */
+  usage?: Usage
+  /** Assistant replies that changed the page: how it looked before and after. */
+  compare?: BeforeAfter
+  /** User messages Altair sent by itself, to have errors in the preview fixed. */
+  auto?: 'fix'
   createdAt: number
 }
 
@@ -129,12 +169,14 @@ export interface Pick {
 /** A file sent with a message (docs/CONTRACT-attachments.md §5). `id` names the file Rust keeps. */
 export interface Attachment {
   id: string
-  kind: 'image' | 'text'
+  kind: 'image' | 'text' | 'pdf'
   name: string
   mime: string
   size: number
   width?: number
   height?: number
+  /** PDFs: how many pages it has. */
+  pages?: number
 }
 
 /** `waiting`: an approval card, until the user allows or declines it. */
@@ -187,6 +229,10 @@ export interface Chat {
   allow?: string[]
   /** The preview panel, when it's open for this chat. */
   preview?: ChatPreview
+  /** Pinned to the top of the sidebar. */
+  pinned?: boolean
+  branch?: BranchOrigin
+  summary?: ChatSummary
 }
 
 export interface ModelInfo {
@@ -227,6 +273,8 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
+export type Theme = 'dark' | 'light' | 'system'
+
 export interface Settings {
   model: string
   temperature: number
@@ -239,6 +287,21 @@ export interface Settings {
   visuals: boolean
   /** Models on the user's own PC get no visuals hint and no tools, so they answer sooner. */
   localLight: boolean
+  theme: Theme
+  /** Windows notifications while Altair isn't the window in front. */
+  notifyDone: boolean
+  notifyApproval: boolean
+  /** The global shortcut that brings Altair up, as Tauri writes it ('' = off). */
+  shortcut: string
+  /** Reading aloud: a voice's `voiceURI` ('' = the system's own choice) and the speed. */
+  voice: string
+  voiceRate: number
+  /** Summarize the oldest messages instead of leaving them out. */
+  summarize: boolean
+  /** Give errors in the preview back to the model after it changed files. */
+  autoFix: boolean
+  /** Take screenshots of the preview from before and after a reply's changes. */
+  beforeAfter: boolean
 }
 
 export const NEW_TITLE = 'New chat'

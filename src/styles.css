@@ -7,6 +7,9 @@
   --surface: rgba(17, 21, 34, 0.62);
   --surface-2: rgba(25, 31, 49, 0.7);
   --surface-solid: #10141f;
+  /* What overlays, hairlines and shadows are made of: rgba(var(--ink), 0.08). Flips in the light theme. */
+  --ink: 255, 255, 255;
+  --shade: 0, 0, 0;
   --border: rgba(255, 255, 255, 0.08);
   --border-2: rgba(255, 255, 255, 0.14);
   --text: #eaf0fa;

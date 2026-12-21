@@ -14,6 +14,23 @@ export const defaultSettings: Settings = {
   tools: { enabled: true, off: [], askWrites: true },
   visuals: true,
   localLight: true,
+  theme: 'dark',
+  notifyDone: true,
+  notifyApproval: true,
+  shortcut: 'Ctrl+Shift+Space',
+  voice: '',
+  voiceRate: 1,
+  summarize: true,
+  autoFix: true,
+  beforeAfter: true,
+}
+
+/** Settings a save doesn't have yet, or has with another type, get their default. */
+function fillDefaults(s: Settings): Settings {
+  const out = { ...s } as unknown as Record<string, unknown>
+  for (const [k, v] of Object.entries(defaultSettings)) if (typeof out[k] !== typeof v) out[k] = v
+  if (!['dark', 'light', 'system'].includes(String(out.theme))) out.theme = defaultSettings.theme
+  return out as unknown as Settings
 }
 
 /** Saved tool settings, or the default when they're missing or malformed (settings from before tools). */
@@ -67,14 +84,10 @@ export function useSettings() {
   const [settings, setSettings] = useState<Settings>(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
-      const merged: Settings = { ...defaultSettings, ...(parsed && typeof parsed === 'object' ? parsed : {}) }
+      const merged = fillDefaults({ ...defaultSettings, ...(parsed && typeof parsed === 'object' ? parsed : {}) })
       // Settings saved before effort existed (or with a value we no longer know) get the default.
       const effort = EFFORTS.includes(merged.effort) ? merged.effort : defaultSettings.effort
-      // Settings saved before visuals existed get them on.
-      const visuals = typeof merged.visuals === 'boolean' ? merged.visuals : defaultSettings.visuals
-      // Settings saved before light mode existed get it on.
-      const localLight = typeof merged.localLight === 'boolean' ? merged.localLight : defaultSettings.localLight
-      return { ...merged, effort, visuals, localLight, model: qualify(merged.model), tools: readTools(merged.tools) }
+      return { ...merged, effort, model: qualify(merged.model), tools: readTools(merged.tools) }
     } catch {
       return defaultSettings
     }
