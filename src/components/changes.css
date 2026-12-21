@@ -17,13 +17,13 @@
   padding: 4px 6px 4px 9px;
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: rgba(255, 207, 112, 0.04);
+  background: rgba(var(--a4-rgb), 0.04);
   font-size: 12.5px;
   color: var(--text-2);
 }
 
 .chg-row--undone {
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
   color: var(--muted);
 }
 
@@ -55,14 +55,14 @@
   font-weight: 650;
   color: var(--text-2);
   border: 1px solid var(--border-2);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
   transition: color 0.2s, background-color 0.2s, border-color 0.2s;
 }
 
 .chg-row__btn:hover:not(:disabled) {
   color: var(--text);
-  border-color: rgba(124, 220, 255, 0.35);
-  background: rgba(124, 220, 255, 0.08);
+  border-color: rgba(var(--a1-rgb), 0.35);
+  background: rgba(var(--a1-rgb), 0.08);
 }
 
 .chg-row__btn:disabled {
@@ -72,7 +72,7 @@
 
 .chg-row__note {
   font-size: 12px;
-  color: #ff8aa0;
+  color: light-dark(#b0183c, #ff8aa0);
 }
 
 .chg-spin {
@@ -96,9 +96,9 @@
   margin-top: 8px;
   padding: 11px 12px 12px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 207, 112, 0.3);
-  background: linear-gradient(160deg, rgba(255, 207, 112, 0.06), rgba(11, 15, 25, 0.6) 55%);
-  box-shadow: 0 0 0 1px rgba(255, 207, 112, 0.05), 0 14px 34px -22px rgba(255, 207, 112, 0.5);
+  border: 1px solid rgba(var(--a4-rgb), 0.3);
+  background: linear-gradient(160deg, rgba(var(--a4-rgb), 0.06), light-dark(rgba(253, 254, 255, 0.6), rgba(11, 15, 25, 0.6)) 55%);
+  box-shadow: 0 0 0 1px rgba(var(--a4-rgb), 0.05), 0 14px 34px -22px rgba(var(--a4-rgb), 0.5);
   max-width: 560px;
 }
 
@@ -108,14 +108,14 @@
 }
 
 .chg-confirm__note {
-  border: 1px dashed rgba(255, 207, 112, 0.3);
+  border: 1px dashed rgba(var(--a4-rgb), 0.3);
   border-radius: 8px;
 }
 
 .chg-confirm__error {
   margin: 0;
   font-size: 12px;
-  color: #ff8aa0;
+  color: light-dark(#b0183c, #ff8aa0);
 }
 
 .chg-confirm .approval__btn:disabled {
@@ -165,18 +165,18 @@
   border-radius: 99px;
   font-size: 11px;
   font-weight: 650;
-  color: #ffd27a;
-  background: rgba(255, 207, 112, 0.1);
+  color: light-dark(#865800, #ffd27a);
+  background: rgba(var(--a4-rgb), 0.1);
 }
 
 .chg-file__tag--muted {
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--ink), 0.05);
 }
 
 .chg-file--warn svg,
 .chg-file--warn .chg-file__path {
-  color: #ffd27a;
+  color: light-dark(#865800, #ffd27a);
 }
 
 /* ---------- drawer ---------- */
@@ -213,7 +213,7 @@
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(var(--ink), 0.02);
 }
 
 .chg-group--undone {
@@ -267,8 +267,8 @@
 }
 
 .chg-item--on {
-  border-color: rgba(124, 220, 255, 0.3);
-  background: rgba(124, 220, 255, 0.04);
+  border-color: rgba(var(--a1-rgb), 0.3);
+  background: rgba(var(--a1-rgb), 0.04);
 }
 
 .chg-item__main {
@@ -286,7 +286,7 @@
 }
 
 .chg-item__main:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
 }
 
 .chg-item__main svg {
@@ -350,7 +350,7 @@
   padding: 7px 8px;
   border-radius: 11px;
   border: 1px solid var(--border);
-  background: rgba(124, 220, 255, 0.03);
+  background: rgba(var(--a1-rgb), 0.03);
 }
 
 .chg-git__bar {
@@ -410,7 +410,7 @@
   padding: 0 30px 0 10px;
   border-radius: 9px;
   border: 1px solid var(--border-2);
-  background: rgba(3, 5, 11, 0.55);
+  background: rgba(var(--well), 0.55);
   font-size: 13px;
   color: var(--text);
   outline: none;
@@ -418,8 +418,8 @@
 }
 
 .chg-git__input:focus {
-  border-color: rgba(124, 220, 255, 0.45);
-  box-shadow: 0 0 0 3px rgba(124, 220, 255, 0.1);
+  border-color: rgba(var(--a1-rgb), 0.45);
+  box-shadow: 0 0 0 3px rgba(var(--a1-rgb), 0.1);
 }
 
 .chg-git__wait {
@@ -449,17 +449,17 @@
   overflow: auto;
   padding: 7px 9px;
   border-radius: 8px;
-  background: rgba(3, 5, 11, 0.6);
+  background: rgba(var(--well), 0.6);
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.5;
-  color: #a8f0c8;
+  color: light-dark(#08704a, #a8f0c8);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .chg-git__out--error {
-  color: #ffb3c0;
+  color: light-dark(#8f1230, #ffb3c0);
 }
 
 .no-fx .chg__drawer {

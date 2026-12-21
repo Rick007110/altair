@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
 <title>Altair</title>
+<!-- Rust opens this page as splash.html?theme=light in the light theme (desktop.rs). -->
+<script>if (/[?&]theme=light\b/.test(location.search)) document.documentElement.classList.add('light')</script>
 <style>
 /* ==========================================================================
    Altair splash: transparent 520x520 frameless window.
@@ -427,6 +429,50 @@ canvas {
   @keyframes rm-fade { from { opacity: 0; } to { opacity: 1; } }
 }
 
+/* ---------- Light theme: the same star over a pool of cool paper ---------- */
+html.light {
+  --bg: #eaf1f8;
+  --a1: #04699a;
+  --a2: #2460dc;
+  --a3: #5f4bd8;
+  --a4: #865800;
+  --grad: linear-gradient(120deg, #18a0d8, #2f74ec 50%, #6f5ce6);
+  color-scheme: light;
+}
+.light body { color: #12233d; }
+.light .pool {
+  background:
+    radial-gradient(circle closest-side at 50% 45%, rgba(120, 104, 240, 0.12), rgba(86, 170, 236, 0.1) 40%, rgba(240, 246, 252, 0) 75%),
+    radial-gradient(circle closest-side at 50% 50%,
+      rgba(244, 249, 254, 0.97) 0%,
+      rgba(244, 249, 254, 0.95) 46%,
+      rgba(244, 249, 254, 0.82) 62%,
+      rgba(244, 249, 254, 0.5) 76%,
+      rgba(244, 249, 254, 0.18) 87%,
+      rgba(244, 249, 254, 0.05) 93%,
+      rgba(244, 249, 254, 0) 97%);
+}
+.light .halo {
+  background: radial-gradient(circle closest-side,
+    rgba(77, 141, 255, 0.4),
+    rgba(125, 107, 255, 0.18) 42%,
+    rgba(60, 170, 230, 0.07) 70%,
+    rgba(244, 249, 254, 0) 100%);
+}
+.light .shock { border-color: rgba(47, 116, 236, 0.7); }
+.light .shock--late { border-color: rgba(196, 134, 10, 0.6); }
+.light .orb__plasma { box-shadow: 0 0 calc(var(--s) * 0.35) rgba(40, 150, 220, 0.5), 0 0 calc(var(--s) * 0.9) rgba(47, 116, 236, 0.3); }
+.light .orb__rays {
+  mix-blend-mode: normal;
+  background:
+    linear-gradient(90deg, rgba(40, 130, 226, 0) 4%, rgba(40, 130, 226, 0.6) 50%, rgba(40, 130, 226, 0) 96%) center / 100% var(--ray) no-repeat,
+    linear-gradient(0deg, rgba(40, 130, 226, 0) 4%, rgba(40, 130, 226, 0.6) 50%, rgba(40, 130, 226, 0) 96%) center / var(--ray) 100% no-repeat;
+  z-index: -1;
+}
+.light .orb__ring { border-color: rgba(4, 116, 170, 0.55); }
+.light .word { text-shadow: 0 0 26px rgba(47, 116, 236, 0.18); }
+.light .bar { background: rgba(20, 54, 108, 0.12); }
+
 /* ---------- ?preview only: busy fake wallpaper + window outline ---------- */
 html.preview body {
   background:
@@ -529,7 +575,11 @@ html.preview body {
   };
   const range = (a, b) => a + (b - a) * rnd();
 
-  const PAL = ['124,220,255', '77,141,255', '125,107,255', '255,207,112', '238,244,255'];
+  // On paper the motes are deeper, and paint over each other: adding light would only make white.
+  const LIGHT = document.documentElement.classList.contains('light');
+  const PAL = LIGHT
+    ? ['20,140,200', '47,116,236', '111,92,230', '200,138,14', '120,170,240']
+    : ['124,220,255', '77,141,255', '125,107,255', '255,207,112', '238,244,255'];
   const pickColor = () => {
     const r = rnd();
     return r < 0.27 ? PAL[0] : r < 0.58 ? PAL[1] : r < 0.84 ? PAL[2] : r < 0.94 ? PAL[3] : PAL[4];
@@ -547,7 +597,7 @@ html.preview body {
     cv.height = Math.round(H * dpr);
     const ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = LIGHT ? 'source-over' : 'lighter';
     ctx.lineCap = 'round';
     return ctx;
   };

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AnimatePresence, motion } from 'motion/react'
 import { ImageDown, Minus, Plus, Scan } from 'lucide-react'
 import type { VisualProps } from './types'
+import { useLook, type Look } from '../../lib/theme'
 import { saveFile } from '../../lib/exportFile'
 import './diagram.css'
 
@@ -9,45 +10,99 @@ import './diagram.css'
 
 type Mermaid = (typeof import('mermaid'))['default']
 
-const C = {
-  bg: '#080b15',
-  surface: '#11151f',
-  surface2: '#161c2b',
-  text: '#eaf0fa',
-  line: '#8792a9',
-  ember: '#7cdcff',
-  pink: '#4d8dff',
-  violet: '#7d6bff',
-  teal: '#ffcf70',
+const COLORS = {
+  dark: {
+    bg: '#080b15',
+    surface: '#11151f',
+    surface2: '#161c2b',
+    text: '#eaf0fa',
+    line: '#8792a9',
+    ember: '#7cdcff',
+    pink: '#4d8dff',
+    violet: '#7d6bff',
+    teal: '#ffcf70',
+    second: '#1a2030',
+    third: '#10131d',
+    faint: '#323b4f',
+    note: '#16202a',
+    active: '#1f2440',
+    grid: '#232b3c',
+    taskEdge: '#a89cff',
+    activeEdge: '#a8e8ff',
+    critEdge: '#8fb6ff',
+    cluster: 'rgba(125, 107, 255, 0.06)',
+    clusterEdge: 'rgba(125, 107, 255, 0.35)',
+    section: 'rgba(125, 107, 255, 0.08)',
+    section2: 'rgba(255, 207, 112, 0.06)',
+    sectionAlt: 'rgba(255, 255, 255, 0.02)',
+    /** Text on the filled task bars of a gantt chart. */
+    onTask: '#eaf0fa',
+  },
+  light: {
+    bg: '#f8fbfe',
+    surface: '#ffffff',
+    surface2: '#ffffff',
+    text: '#12233d',
+    line: '#5d7090',
+    ember: '#3fb4e2',
+    pink: '#6b9cf5',
+    violet: '#7c6ae6',
+    teal: '#d99a1c',
+    second: '#edf4fc',
+    third: '#f4f8fd',
+    faint: '#c9d6e6',
+    note: '#fff8e6',
+    active: '#e6e2fb',
+    grid: '#d5dfeb',
+    taskEdge: '#5743cf',
+    activeEdge: '#0a7cae',
+    critEdge: '#1d57cf',
+    cluster: 'rgba(95, 75, 216, 0.05)',
+    clusterEdge: 'rgba(95, 75, 216, 0.4)',
+    section: 'rgba(95, 75, 216, 0.07)',
+    section2: 'rgba(176, 118, 0, 0.08)',
+    sectionAlt: 'rgba(20, 54, 108, 0.03)',
+    onTask: '#12233d',
+  },
 }
 
 /** Fill colors for mindmap branches, timeline sections, pie slices and the like. */
-const SCALE = ['#7d6bff', '#7cdcff', '#ffcf70', '#4d8dff', '#a89cff', '#a8e8ff', '#ffde9a', '#8fb6ff', '#4f45d1', '#2f8fd9', '#c99a3c', '#2d63d1']
+const SCALES: Record<Look, string[]> = {
+  dark: ['#7d6bff', '#7cdcff', '#ffcf70', '#4d8dff', '#a89cff', '#a8e8ff', '#ffde9a', '#8fb6ff', '#4f45d1', '#2f8fd9', '#c99a3c', '#2d63d1'],
+  light: ['#b9aefa', '#9adcf5', '#f7cf7d', '#a3c3fb', '#d6cffc', '#c4ecfa', '#fbe2ae', '#c8dbfd', '#a79cf0', '#8cc8f0', '#e6bd6a', '#94b6f2'],
+}
 
+/** Mermaid holds one set of colors at a time: this is the one it was last set up with. */
 let mermaidPromise: Promise<Mermaid> | null = null
+let mermaidLook: Look | null = null
 
 function cssVar(name: string, fallback: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
 }
 
-function loadMermaid(): Promise<Mermaid> {
+function loadMermaid(look: Look): Promise<Mermaid> {
+  if (mermaidLook !== look) mermaidPromise = null
+  mermaidLook = look
+  const C = COLORS[look]
   mermaidPromise ??= (async () => {
     const font = cssVar('--font-body', "'Manrope Variable', 'Segoe UI', system-ui, sans-serif")
     // Labels are measured while laying out, so wait for the app's fonts first.
     await document.fonts?.ready
     const { default: mermaid } = await import('mermaid')
+    // Dark text on the bright fills, in both looks.
+    const onFill = look === 'dark' ? C.bg : C.text
     const vars: Record<string, string | boolean> = {
-      darkMode: true,
+      darkMode: look === 'dark',
       background: C.bg,
       fontFamily: font,
       fontSize: '14px',
       primaryColor: C.surface2,
       primaryTextColor: C.text,
       primaryBorderColor: C.violet,
-      secondaryColor: '#1a2030',
+      secondaryColor: C.second,
       secondaryTextColor: C.text,
       secondaryBorderColor: C.pink,
-      tertiaryColor: '#10131d',
+      tertiaryColor: C.third,
       tertiaryTextColor: C.text,
       tertiaryBorderColor: C.line,
       mainBkg: C.surface2,
@@ -58,42 +113,42 @@ function loadMermaid(): Promise<Mermaid> {
       lineColor: C.line,
       arrowheadColor: C.line,
       edgeLabelBackground: C.surface,
-      clusterBkg: 'rgba(125, 107, 255, 0.06)',
-      clusterBorder: 'rgba(125, 107, 255, 0.35)',
+      clusterBkg: C.cluster,
+      clusterBorder: C.clusterEdge,
       // Sequence
       actorBkg: C.surface2,
       actorBorder: C.violet,
       actorTextColor: C.text,
-      actorLineColor: '#323b4f',
+      actorLineColor: C.faint,
       signalColor: C.line,
       signalTextColor: C.text,
       labelBoxBkgColor: C.surface2,
       labelBoxBorderColor: C.pink,
       labelTextColor: C.text,
       loopTextColor: C.text,
-      noteBkgColor: '#16202a',
+      noteBkgColor: C.note,
       noteBorderColor: C.ember,
       noteTextColor: C.text,
-      activationBkgColor: '#1f2440',
+      activationBkgColor: C.active,
       activationBorderColor: C.violet,
-      sequenceNumberColor: C.bg,
+      sequenceNumberColor: onFill,
       // Gantt
-      sectionBkgColor: 'rgba(125, 107, 255, 0.08)',
-      altSectionBkgColor: 'rgba(255, 255, 255, 0.02)',
-      sectionBkgColor2: 'rgba(255, 207, 112, 0.06)',
+      sectionBkgColor: C.section,
+      altSectionBkgColor: C.sectionAlt,
+      sectionBkgColor2: C.section2,
       taskBkgColor: C.violet,
-      taskBorderColor: '#a89cff',
-      taskTextColor: C.text,
+      taskBorderColor: C.taskEdge,
+      taskTextColor: C.onTask,
       taskTextLightColor: C.text,
       taskTextOutsideColor: C.text,
-      taskTextDarkColor: C.bg,
+      taskTextDarkColor: onFill,
       activeTaskBkgColor: C.ember,
-      activeTaskBorderColor: '#a8e8ff',
-      doneTaskBkgColor: '#323b4f',
+      activeTaskBorderColor: C.activeEdge,
+      doneTaskBkgColor: C.faint,
       doneTaskBorderColor: C.line,
       critBkgColor: C.pink,
-      critBorderColor: '#8fb6ff',
-      gridColor: '#232b3c',
+      critBorderColor: C.critEdge,
+      gridColor: C.grid,
       todayLineColor: C.teal,
       // State, class, ER
       labelColor: C.text,
@@ -102,22 +157,22 @@ function loadMermaid(): Promise<Mermaid> {
       attributeBackgroundColorEven: C.surface2,
       // Pie
       pieTitleTextColor: C.text,
-      pieSectionTextColor: C.bg,
+      pieSectionTextColor: onFill,
       pieLegendTextColor: C.text,
       pieStrokeColor: C.bg,
-      pieOuterStrokeColor: '#232b3c',
+      pieOuterStrokeColor: C.grid,
       pieStrokeWidth: '2px',
       pieOpacity: '0.95',
       // Git graph and charts
-      git0: C.violet,
+      git0: look === 'light' ? SCALES.light[0] : C.violet, // under dark text: also a mind map's center
       git1: C.ember,
       git2: C.teal,
       git3: C.pink,
-      scaleLabelColor: C.bg,
+      scaleLabelColor: onFill,
     }
-    SCALE.forEach((c, i) => {
+    SCALES[look].forEach((c, i) => {
       vars[`cScale${i}`] = c
-      vars[`cScaleLabel${i}`] = C.bg
+      vars[`cScaleLabel${i}`] = onFill
       vars[`pie${i + 1}`] = c
     })
     mermaid.initialize({
@@ -136,6 +191,7 @@ function loadMermaid(): Promise<Mermaid> {
 }
 
 interface Drawn {
+  look: Look
   svg: string
   width: number
   height: number
@@ -148,16 +204,16 @@ let seq = 0
 /** Gantt charts lay out to a fixed 1200 px by default; at the chat's width their text would shrink to nothing. */
 const isGantt = (source: string) => /^(?:\s*(?:%%[^\n]*|---[\s\S]*?---))*\s*gantt\b/i.test(source)
 
-function draw(source: string, fitWidth?: number): Promise<Drawn> {
-  const key = fitWidth ? `${fitWidth}\u0000${source}` : source
+function draw(source: string, look: Look, fitWidth?: number): Promise<Drawn> {
+  const key = `${look}${fitWidth ?? ''}\u0000${source}`
   let p = cache.get(key)
   if (!p) {
     p = (async () => {
-      const mermaid = await loadMermaid()
+      const mermaid = await loadMermaid(look)
       const id = `harness-diagram-${++seq}`
       try {
         const { svg, width, height } = await mermaid.render(id, source, fitWidth ? { availableWidth: fitWidth } : undefined)
-        return { svg, width, height }
+        return { look, svg, width, height }
       } finally {
         // Mermaid 13 renders off-DOM, but never let a stray render (or its error drawing) linger in the page.
         for (const stray of [document.getElementById(id), document.getElementById(`d${id}`)]) if (stray && !stray.closest('.diagram')) stray.remove()
@@ -315,13 +371,13 @@ function playEntrance(svg: SVGSVGElement): Animation[] {
 
 /* ---------- Downloads ---------- */
 
-/** A standalone SVG: fixed size, the dark background baked in. */
-function standalone({ svg, width, height }: Drawn): string {
+/** A standalone SVG: fixed size, the background baked in. */
+function standalone({ look, svg, width, height }: Drawn): string {
   const doc = new DOMParser().parseFromString(svg, 'image/svg+xml')
   const root = doc.documentElement
   root.setAttribute('width', String(Math.ceil(width)))
   root.setAttribute('height', String(Math.ceil(height)))
-  root.style.backgroundColor = C.bg
+  root.style.backgroundColor = COLORS[look].bg
   root.style.maxWidth = ''
   return new XMLSerializer().serializeToString(root)
 }
@@ -339,7 +395,7 @@ async function toPng(d: Drawn): Promise<Blob> {
     canvas.width = Math.ceil((d.width + pad * 2) * scale)
     canvas.height = Math.ceil((d.height + pad * 2) * scale)
     const ctx = canvas.getContext('2d')!
-    ctx.fillStyle = C.bg
+    ctx.fillStyle = COLORS[d.look].bg
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(img, pad * scale, pad * scale, d.width * scale, d.height * scale)
     return await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('PNG export failed'))), 'image/png'))
@@ -469,21 +525,24 @@ export default function Diagram({ source, animate, expanded, onError, setDownloa
   const host = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const played = useRef(false)
+  const look = useLook()
 
+  useEffect(() => setDrawn(null), [source])
+
+  // A theme change draws it again; the old drawing stays until the new one is there.
   useEffect(() => {
     let live = true
-    setDrawn(null)
     // Gantt: lay out to the frame's width (in 40 px steps, so small resizes reuse the drawing).
     const w = host.current?.clientWidth ?? 0
     const fit = isGantt(source) && w ? Math.max(520, Math.min(1200, Math.floor((w - 32) / 40) * 40)) : undefined
-    draw(source, fit).then(
+    draw(source, look, fit).then(
       (d) => live && setDrawn(d),
       (e) => live && onError(oneLine(e)),
     )
     return () => {
       live = false
     }
-  }, [source, onError])
+  }, [source, look, onError])
 
   // Put the SVG in and, for a block that just arrived, play the entrance before the first paint.
   useLayoutEffect(() => {

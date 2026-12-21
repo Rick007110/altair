@@ -20,7 +20,7 @@
   padding: 0 8px 0 11px;
   border-radius: 11px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
   cursor: text;
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
@@ -31,9 +31,9 @@
 
 .sb-search:focus-within,
 .sb-search--on {
-  border-color: rgba(77, 141, 255, 0.45);
-  background: rgba(77, 141, 255, 0.06);
-  box-shadow: 0 0 0 3px rgba(77, 141, 255, 0.1);
+  border-color: rgba(var(--a2-rgb), 0.45);
+  background: rgba(var(--a2-rgb), 0.06);
+  box-shadow: 0 0 0 3px rgba(var(--a2-rgb), 0.1);
 }
 
 .sb-search__icon {
@@ -79,7 +79,7 @@
 
 .sb-search__clear:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--ink), 0.08);
 }
 
 .sb-group-btn {
@@ -93,8 +93,8 @@
 
 .sb-group-btn--on {
   color: var(--a1);
-  border-color: rgba(124, 220, 255, 0.4);
-  background: rgba(124, 220, 255, 0.08);
+  border-color: rgba(var(--a1-rgb), 0.4);
+  background: rgba(var(--a1-rgb), 0.08);
 }
 
 .sb-count {
@@ -125,8 +125,8 @@
 
 .chat-item mark {
   color: var(--text);
-  background: rgba(255, 207, 112, 0.22);
-  box-shadow: 0 0 0 1px rgba(255, 207, 112, 0.35);
+  background: rgba(var(--a4-rgb), 0.22);
+  box-shadow: 0 0 0 1px rgba(var(--a4-rgb), 0.35);
   border-radius: 3px;
   padding: 0 1px;
 }
@@ -135,12 +135,12 @@
 .chat-item--menu .chat-item__more {
   opacity: 1;
   color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--ink), 0.08);
 }
 
 .chat-item .chat-item__more:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--ink), 0.08);
 }
 
 /* ---------- project groups ---------- */
@@ -156,7 +156,7 @@
 }
 
 .sb-group__head:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(var(--ink), 0.03);
 }
 
 .sb-group__toggle {
@@ -207,7 +207,7 @@
   letter-spacing: 0;
   padding: 0 5px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--ink), 0.05);
 }
 
 .sb-group__add {
@@ -230,7 +230,7 @@
 
 .sb-group__add:hover {
   color: var(--a1);
-  background: rgba(124, 220, 255, 0.1);
+  background: rgba(var(--a1-rgb), 0.1);
 }
 
 .sb-group__list {
@@ -250,9 +250,9 @@
   padding: 5px;
   border-radius: 12px;
   border: 1px solid var(--border-2);
-  background: rgba(12, 16, 27, 0.96);
+  background: rgba(var(--menu), 0.96);
   backdrop-filter: blur(18px);
-  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(124, 220, 255, 0.04);
+  box-shadow: 0 24px 60px -20px rgba(var(--shade), 0.9), 0 0 0 1px rgba(var(--a1-rgb), 0.04);
   transform-origin: top left;
 }
 
@@ -276,7 +276,7 @@
 .chat-menu button:hover,
 .chat-menu button:focus-visible {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(var(--ink), 0.06);
   outline: none;
 }
 
@@ -287,23 +287,23 @@
 }
 
 .chat-menu .chat-menu__danger svg {
-  color: #ff8aa0;
+  color: light-dark(#b0183c, #ff8aa0);
 }
 
 .chat-menu .chat-menu__danger:hover,
 .chat-menu .chat-menu__danger:focus-visible {
-  color: #ffd0d8;
-  background: rgba(255, 84, 112, 0.1);
+  color: light-dark(#8f1230, #ffd0d8);
+  background: rgba(var(--danger-rgb), 0.1);
 }
 
 .chat-menu .chat-menu__danger--sure,
 .chat-menu .chat-menu__danger--sure:hover {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--danger);
 }
 
 .chat-menu .chat-menu__danger--sure svg {
-  color: #fff;
+  color: var(--on-accent);
 }
 
 /* ---------- a search result's message, flashed after opening it ---------- */
@@ -315,12 +315,12 @@
 @keyframes msg-hit {
   0%,
   35% {
-    box-shadow: 0 0 0 2px rgba(255, 207, 112, 0.55), 0 0 40px -8px rgba(255, 207, 112, 0.45);
-    background: rgba(255, 207, 112, 0.06);
+    box-shadow: 0 0 0 2px rgba(var(--a4-rgb), 0.55), 0 0 40px -8px rgba(var(--a4-rgb), 0.45);
+    background: rgba(var(--a4-rgb), 0.06);
   }
   100% {
-    box-shadow: 0 0 0 2px rgba(255, 207, 112, 0), 0 0 40px -8px rgba(255, 207, 112, 0);
-    background: rgba(255, 207, 112, 0);
+    box-shadow: 0 0 0 2px rgba(var(--a4-rgb), 0), 0 0 40px -8px rgba(var(--a4-rgb), 0);
+    background: rgba(var(--a4-rgb), 0);
   }
 }
 

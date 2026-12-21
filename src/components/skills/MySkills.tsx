@@ -475,9 +475,9 @@ function Illustration() {
           <path d="M12 1.5c.5 4.8 2.7 7 9 10.5-6.3 3.5-8.5 5.7-9 10.5-.5-4.8-2.7-7-9-10.5 6.3-3.5 8.5-5.7 9-10.5Z" fill="url(#skg)" />
           <defs>
             <linearGradient id="skg" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stopColor="#7cdcff" />
-              <stop offset=".5" stopColor="#4d8dff" />
-              <stop offset="1" stopColor="#7d6bff" />
+              <stop offset="0" style={{ stopColor: 'var(--a1)' }} />
+              <stop offset=".5" style={{ stopColor: 'var(--a2)' }} />
+              <stop offset="1" style={{ stopColor: 'var(--a3)' }} />
             </linearGradient>
           </defs>
         </svg>

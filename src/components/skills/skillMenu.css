@@ -10,9 +10,9 @@
   flex-direction: column;
   border-radius: var(--radius);
   border: 1px solid var(--border-2);
-  background: rgba(12, 16, 27, 0.94);
+  background: rgba(var(--menu), 0.94);
   backdrop-filter: blur(18px);
-  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 24px 60px -20px rgba(var(--shade), 0.9);
   overflow: hidden;
   transform-origin: bottom left;
 }
@@ -97,7 +97,7 @@
   font-size: 13px;
   cursor: pointer;
 }
-.skill-menu__empty:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+.skill-menu__empty:hover { background: rgba(var(--ink), 0.04); color: var(--text); }
 
 .skill-menu__foot {
   padding: 7px 14px;
@@ -112,7 +112,7 @@
   margin: 0 1px;
   border-radius: 5px;
   border: 1px solid var(--border-2);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
 }
 
 .skill-chip {

@@ -1,20 +1,47 @@
 import type { ReactNode } from 'react'
 import type { ChartSpec } from './parse'
+import { getLook, onLook, type Look } from '../../../lib/theme'
 
 /** Series colors: azure, starlight gold, ice, rose, indigo, mint, coral, pale blue (distinct hues first). */
-export const PALETTE = ['#4d8dff', '#ffcf70', '#7cdcff', '#ff7a9a', '#9d8bff', '#5ee8a9', '#ffa36b', '#c6dcff']
+const PALETTES: Record<Look, string[]> = {
+  dark: ['#4d8dff', '#ffcf70', '#7cdcff', '#ff7a9a', '#9d8bff', '#5ee8a9', '#ffa36b', '#c6dcff'],
+  light: ['#2f6fe8', '#c58a0c', '#1596c4', '#d63d68', '#7560e0', '#149a68', '#cf6a24', '#6f8fbd'],
+}
+export let PALETTE = PALETTES[getLook()]
 export const colorAt = (i: number) => PALETTE[i % PALETTE.length]
 
-export const BG = '#080b15'
-export const INK = {
-  grid: 'rgba(255,255,255,0.065)',
-  axis: 'rgba(255,255,255,0.18)',
-  zero: 'rgba(255,255,255,0.28)',
-  tick: '#8792a9',
-  label: '#a3adc2',
-  text: '#eaf0fa',
-  cross: 'rgba(234,240,250,0.32)',
+const INKS = {
+  dark: {
+    bg: '#080b15',
+    grid: 'rgba(255,255,255,0.065)',
+    axis: 'rgba(255,255,255,0.18)',
+    zero: 'rgba(255,255,255,0.28)',
+    tick: '#8792a9',
+    label: '#a3adc2',
+    text: '#eaf0fa',
+    cross: 'rgba(234,240,250,0.32)',
+    band: 'rgba(255,255,255,0.05)',
+  },
+  light: {
+    bg: '#f8fbfe',
+    grid: 'rgba(20,54,108,0.09)',
+    axis: 'rgba(20,54,108,0.26)',
+    zero: 'rgba(20,54,108,0.4)',
+    tick: '#46566f',
+    label: '#44566f',
+    text: '#12233d',
+    cross: 'rgba(20,54,108,0.4)',
+    band: 'rgba(20,54,108,0.05)',
+  },
 }
+/** The chart's colors in the current look; Chart.tsx draws again when it changes. */
+export let INK = INKS[getLook()]
+export let BG = INK.bg
+onLook(() => {
+  PALETTE = PALETTES[getLook()]
+  INK = INKS[getLook()]
+  BG = INK.bg
+})
 export const FONT_BODY = "'Manrope Variable', 'Segoe UI', system-ui, sans-serif"
 export const FONT_MONO = "'JetBrains Mono Variable', ui-monospace, Consolas, monospace"
 export const FONT_DISPLAY = "'Bricolage Grotesque Variable', 'Segoe UI', system-ui, sans-serif"

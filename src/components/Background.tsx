@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { getLook } from '../lib/theme'
 
 /*
  * Aurora blobs and the cursor spotlight are drawn into one tiny canvas (1/6 of
@@ -68,6 +69,16 @@ const BLOBS: Blob[] = [
   },
 ]
 
+/**
+ * On paper the same light reads as a wash of watercolor: deeper colors, or they'd vanish into the
+ * white, and a little more of them. Per blob, in the order above: color and strength.
+ */
+const PAPER: readonly { color: Rgb; strength: number }[] = [
+  { color: [86, 190, 236], strength: 1.9 },
+  { color: [150, 132, 244], strength: 1.35 },
+  { color: [96, 158, 250], strength: 1.7 },
+]
+
 const ease = (p: number) => 0.5 - 0.5 * Math.cos(Math.PI * p)
 
 /** Position along a ping-pong path through the keyframes, eased per segment like a CSS animation. */
@@ -113,20 +124,23 @@ export function Background({ energized }: { energized: boolean }) {
       ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0)
       ctx.clearRect(0, 0, w, h)
       const m = Math.max(w, h)
+      const light = getLook() === 'light'
       BLOBS.forEach((b, i) => {
         const [x, y, s] = along(b.at(w, h), phases[i])
         // CSS radial-gradient(circle, c, transparent 60%) on a square of side d fades out at 0.6·d/√2.
         const r = 0.424 * b.size * m * s
-        const a = b.alpha[0] + (b.alpha[1] - b.alpha[0]) * level
+        const a = (b.alpha[0] + (b.alpha[1] - b.alpha[0]) * level) * (light ? PAPER[i].strength : 1)
+        const color = (light ? PAPER[i].color : b.color).join(',')
         const g = ctx.createRadialGradient(x, y, 0, x, y, r)
-        g.addColorStop(0, `rgba(${b.color.join(',')},${a})`)
-        g.addColorStop(1, `rgba(${b.color.join(',')},0)`)
+        g.addColorStop(0, `rgba(${color},${a})`)
+        g.addColorStop(1, `rgba(${color},0)`)
         ctx.fillStyle = g
         ctx.fillRect(x - r, y - r, r * 2, r * 2)
       })
       const g = ctx.createRadialGradient(mx, my, 0, mx, my, 300)
-      g.addColorStop(0, 'rgba(124,220,255,0.07)')
-      g.addColorStop(1, 'rgba(124,220,255,0)')
+      const spot = light ? '60,170,230' : '124,220,255'
+      g.addColorStop(0, `rgba(${spot},${light ? 0.12 : 0.07})`)
+      g.addColorStop(1, `rgba(${spot},0)`)
       ctx.fillStyle = g
       ctx.fillRect(mx - 300, my - 300, 600, 600)
     }

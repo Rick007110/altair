@@ -13,7 +13,7 @@
   max-height: min(42vh, 360px);
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: rgba(6, 9, 17, 0.7);
+  background: light-dark(rgba(247, 250, 254, 0.7), rgba(6, 9, 17, 0.7));
 }
 
 .pv-audit__head {
@@ -53,18 +53,18 @@
 }
 
 .pv-audit__count--error {
-  color: #ffc2cd;
-  background: rgba(255, 84, 112, 0.16);
+  color: light-dark(#8f1230, #ffc2cd);
+  background: rgba(var(--danger-rgb), 0.16);
 }
 
 .pv-audit__count--warn {
   color: var(--a4);
-  background: rgba(255, 207, 112, 0.12);
+  background: rgba(var(--a4-rgb), 0.12);
 }
 
 .pv-audit__count--good {
-  color: #9ff0c4;
-  background: rgba(80, 220, 150, 0.12);
+  color: light-dark(#08704a, #9ff0c4);
+  background: light-dark(rgba(13, 138, 88, 0.12), rgba(80, 220, 150, 0.12));
 }
 
 .pv-audit__running {
@@ -89,7 +89,7 @@
 }
 
 .pv-audit__error {
-  color: #ffc2cd;
+  color: light-dark(#8f1230, #ffc2cd);
 }
 
 .pv-audit__metrics {
@@ -105,7 +105,7 @@
   padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(var(--ink), 0.025);
 }
 
 .pv-audit__metric small {
@@ -120,7 +120,7 @@
 }
 
 .pv-audit__metric--good b {
-  color: #9ff0c4;
+  color: light-dark(#08704a, #9ff0c4);
 }
 
 .pv-audit__metric--ok b {
@@ -128,7 +128,7 @@
 }
 
 .pv-audit__metric--poor b {
-  color: #ff8fa3;
+  color: light-dark(#b0183c, #ff8fa3);
 }
 
 .pv-audit__group + .pv-audit__group {
@@ -154,7 +154,7 @@
 }
 
 .pv-audit__ghead:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(var(--ink), 0.04);
 }
 
 .pv-audit__ghead span {
@@ -194,7 +194,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 5px 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  border-top: 1px solid rgba(var(--ink), 0.04);
 }
 
 .pv-audit__dot {
@@ -209,7 +209,7 @@
 .pv-audit__issue--error .pv-audit__dot,
 .pv-audit__dot--error {
   background: var(--danger);
-  box-shadow: 0 0 8px rgba(255, 84, 112, 0.6);
+  box-shadow: 0 0 8px rgba(var(--danger-rgb), 0.6);
 }
 
 .pv-audit__issue--warn .pv-audit__dot,
@@ -250,7 +250,7 @@
 
 .pv-audit__problem {
   font-size: 11px;
-  color: #ffc2cd;
+  color: light-dark(#8f1230, #ffc2cd);
 }
 
 .pv-audit__show {
@@ -276,7 +276,7 @@
 .pv-sbs__frame {
   position: absolute;
   pointer-events: none;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 24px 60px -30px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 0 0 1px rgba(var(--ink), 0.1), 0 24px 60px -30px rgba(var(--shade), 0.9);
 }
 
 .pv-sbs__label {
@@ -305,14 +305,14 @@
   height: 6px;
   border-radius: 50%;
   background: var(--a1);
-  box-shadow: 0 0 8px rgba(124, 220, 255, 0.8);
+  box-shadow: 0 0 8px rgba(var(--a1-rgb), 0.8);
 }
 
 .pv-sbs__slot {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: #0b0e17;
+  background: light-dark(#eef3f9, #0b0e17);
 }
 
 .pv-sbs__narrow {
@@ -329,6 +329,6 @@
   transform: translateX(-50%);
   font-size: 12.5px;
   color: var(--a4);
-  background: rgba(20, 16, 6, 0.92);
-  border: 1px solid rgba(255, 207, 112, 0.3);
+  background: light-dark(rgba(255, 248, 232, 0.92), rgba(20, 16, 6, 0.92));
+  border: 1px solid rgba(var(--a4-rgb), 0.3);
 }
