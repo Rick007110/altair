@@ -3,6 +3,8 @@
 //!
 //! Git runs with no window and no prompts, in the workspace root. It never pushes, never uses
 //! `-a`, and pathspecs are literal, so a file name can't widen what gets added.
+//!
+//! Push, pull and branches are in `git_sync.rs`, the GitHub account in `github.rs`.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -10,59 +12,95 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::{
-    ApiResult, api_err,
+    ApiError, ApiResult, api_err, commands, git_sync,
     workspace::{self, Workspaces},
 };
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Status and diff give up after this long.
-const QUICK: Duration = Duration::from_secs(10);
+pub(crate) const QUICK: Duration = Duration::from_secs(10);
 /// A commit may run hooks.
-const SLOW: Duration = Duration::from_secs(60);
+pub(crate) const SLOW: Duration = Duration::from_secs(60);
 const MAX_DIFF: usize = 20 * 1024;
 const MAX_MESSAGE: usize = 500;
 /// The start of a new (untracked) file that goes into the diff for the commit message.
 const NEW_FILE_PREVIEW: usize = 2048;
 
-struct Run {
-    ok: bool,
-    out: String,
-    err: String,
+#[derive(Debug)]
+pub(crate) struct Run {
+    pub ok: bool,
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
+/// What one git command gets on top of the usual: config for that command only (`-c key=value`,
+/// so never a secret), environment variables, and text on its standard input.
+#[derive(Default, Clone)]
+pub(crate) struct Extra {
+    pub config: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub stdin: Option<String>,
 }
 
 /// Runs `git <args>` in `root`. `None` when git isn't installed (or can't start).
-async fn git(root: &Path, args: &[String], timeout: Duration) -> ApiResult<Option<Run>> {
+pub(crate) async fn git(root: &Path, args: &[String], timeout: Duration) -> ApiResult<Option<Run>> {
+    git_with(root, args, timeout, &Extra::default()).await
+}
+
+/// `git`, with config, environment or input for this one command.
+pub(crate) async fn git_with(root: &Path, args: &[String], timeout: Duration, extra: &Extra) -> ApiResult<Option<Run>> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
+        .args(extra.config.iter().flat_map(|c| ["-c", c.as_str()]))
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::null())
+        .envs(extra.env.iter().map(|(k, v)| (k, v)))
+        .stdin(if extra.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Tests never see this PC's git settings, so they can't reach a real sign-in.
+    #[cfg(test)]
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let child = match cmd.spawn() {
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => return Ok(None),
     };
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| api_err(504, format!("git took longer than {} s and was stopped.", timeout.as_secs())))?
-        .map_err(|e| api_err(500, format!("Could not run git: {e}")))?;
+    let pid = child.id();
+    if let (Some(text), Some(mut pipe)) = (&extra.stdin, child.stdin.take()) {
+        use tokio::io::AsyncWriteExt;
+        // A git that doesn't read it all closes the pipe; its own answer says what's wrong.
+        let _ = pipe.write_all(text.as_bytes()).await;
+    }
+    let waiting = child.wait_with_output();
+    tokio::pin!(waiting);
+    let output = match tokio::time::timeout(timeout, &mut waiting).await {
+        Ok(done) => done.map_err(|e| api_err(500, format!("Could not run git: {e}")))?,
+        Err(_) => {
+            // Git's helpers and hooks too, not only git itself.
+            if let Some(pid) = pid {
+                commands::kill_pid_tree(pid).await;
+            }
+            return Err(api_err(504, format!("git took longer than {} s and was stopped.", timeout.as_secs())));
+        }
+    };
     Ok(Some(Run {
         ok: output.status.success(),
+        code: output.status.code(),
         out: String::from_utf8_lossy(&output.stdout).into_owned(),
         err: String::from_utf8_lossy(&output.stderr).into_owned(),
     }))
 }
 
-fn args(list: &[&str]) -> Vec<String> {
+pub(crate) fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
@@ -114,15 +152,15 @@ fn parse_status(out: &str) -> Status {
     st
 }
 
-fn has_git_dir(root: &Path) -> bool {
+pub(crate) fn has_git_dir(root: &Path) -> bool {
     root.join(".git").exists()
 }
 
-async fn status_of(root: &Path) -> ApiResult<Status> {
+pub(crate) async fn status_of(root: &Path) -> ApiResult<Status> {
     if !has_git_dir(root) {
         return Ok(Status::default());
     }
-    match git(root, &args(&["status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"]), QUICK).await? {
+    match git(root, &args(&["status", "--porcelain=v1", "-b", "-z", "--untracked-files=all", "--no-renames"]), QUICK).await? {
         Some(r) if r.ok => Ok(parse_status(&r.out)),
         // Not usable as a repository (or no git): no git section.
         _ => Ok(Status::default()),
@@ -162,6 +200,13 @@ fn check_message(message: &str) -> ApiResult<String> {
         return Err(api_err(400, format!("The commit message must be 1 to {MAX_MESSAGE} characters.")));
     }
     Ok(m.to_string())
+}
+
+/// The paths `git add` can take: a deletion that is already staged is in neither the folder nor
+/// the index, and `git add` refuses it. The commit itself still takes it.
+fn addable(root: &Path, paths: &[String], status: &Status) -> Vec<String> {
+    let staged_gone = |p: &String| status.files.iter().any(|f| &f.path == p && f.status == "D ") && !root.join(p).exists();
+    paths.iter().filter(|p| !staged_gone(p)).cloned().collect()
 }
 
 /// `git add -- <paths>`.
@@ -264,15 +309,21 @@ pub async fn git_diff(ws: State<'_, Workspaces>, root: String, paths: Vec<String
 
 #[derive(Debug, Serialize)]
 pub struct Committed {
-    output: String,
-    commit: String,
+    pub output: String,
+    pub commit: String,
 }
 
 #[tauri::command]
 pub async fn git_commit(ws: State<'_, Workspaces>, root: String, paths: Vec<String>, message: String) -> ApiResult<Committed> {
     let root = workspace::open_root(&ws.folders(), &root)?;
     let message = check_message(&message)?;
-    let wanted = clean_paths(&root, &paths)?;
+    commit(&root, &paths, &message).await
+}
+
+pub(crate) async fn commit(root: &Path, paths: &[String], message: &str) -> ApiResult<Committed> {
+    let lock = git_sync::folder_lock(root);
+    let _one_at_a_time = lock.lock().await;
+    let wanted = clean_paths(root, paths)?;
     if wanted.is_empty() {
         return Err(api_err(400, "No files to commit."));
     }
@@ -286,18 +337,26 @@ pub async fn git_commit(ws: State<'_, Workspaces>, root: String, paths: Vec<Stri
     }
     let failed = |r: &Run| {
         let text = format!("{}{}", r.out, r.err).trim().to_string();
+        if git_sync::no_identity(&text) {
+            return ApiError { detail: Some(text), ..api_err(409, git_sync::NO_IDENTITY) };
+        }
         api_err(409, if text.is_empty() { "git refused.".to_string() } else { text })
     };
-    let add = git(&root, &add_args(&paths), SLOW).await?.ok_or_else(|| api_err(404, "git isn't installed."))?;
-    if !add.ok {
-        return Err(failed(&add));
+    let to_add = addable(root, &paths, &st);
+    let mut added = String::new();
+    if !to_add.is_empty() {
+        let add = git(root, &add_args(&to_add), SLOW).await?.ok_or_else(|| api_err(404, "git isn't installed."))?;
+        if !add.ok {
+            return Err(failed(&add));
+        }
+        added = add.out;
     }
-    let commit = git(&root, &commit_args(&paths, &message), SLOW).await?.ok_or_else(|| api_err(404, "git isn't installed."))?;
+    let commit = git(root, &commit_args(&paths, message), SLOW).await?.ok_or_else(|| api_err(404, "git isn't installed."))?;
     if !commit.ok {
         return Err(failed(&commit));
     }
-    let hash = git(&root, &args(&["rev-parse", "--short", "HEAD"]), QUICK).await?.map(|r| r.out.trim().to_string()).unwrap_or_default();
-    let output = format!("{}{}{}", add.out, commit.out, commit.err).trim().to_string();
+    let hash = git(root, &args(&["rev-parse", "--short", "HEAD"]), QUICK).await?.map(|r| r.out.trim().to_string()).unwrap_or_default();
+    let output = format!("{}{}{}", added, commit.out, commit.err).trim().to_string();
     Ok(Committed { output, commit: hash })
 }
 

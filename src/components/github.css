@@ -1,0 +1,518 @@
+/*
+   GitHub: the account in Settings (gh), and push, pull and branches in the Changes drawer (gs).
+*/
+
+/* ---------- Settings card ---------- */
+.gh {
+  display: grid;
+  gap: 10px;
+}
+
+.gh > * {
+  min-width: 0;
+}
+
+.gh__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gh__avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 50%;
+  font-weight: 700;
+  color: var(--a1);
+  background: rgba(var(--ink), 0.06);
+  box-shadow: 0 0 0 1px var(--border-2);
+}
+
+.gh__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gh__who {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+}
+
+.gh__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.gh__sub {
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.gh__head .pill-btn {
+  flex: none;
+}
+
+.gh__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.gh__warn > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--a4);
+}
+
+.gh__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--ink), 0.3);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.2s;
+}
+
+.gh__link:hover {
+  text-decoration-color: currentColor;
+}
+
+.gh__fold {
+  display: grid;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.gh__fold .field-help {
+  margin: 0;
+}
+
+.gh__fold > .gh__link {
+  justify-self: start;
+  font-size: 12.5px;
+}
+
+.gh__fold .gh__soon {
+  color: var(--a4);
+}
+
+.gh__can {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 1px;
+}
+
+.gh__can li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: rgba(var(--ink), 0.05);
+}
+
+.gh__can .is-yes svg {
+  color: var(--a2);
+}
+
+.gh__can .is-no {
+  color: var(--muted);
+}
+
+.gh__can .is-no svg {
+  color: var(--danger);
+}
+
+.gh__steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 2px 2px 20px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.gh__steps b {
+  color: var(--text);
+}
+
+.gh__perms {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12.5px;
+}
+
+/* ---------- Changes drawer ---------- */
+.chg-git {
+  max-height: min(430px, 56vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.chg-git > * {
+  min-width: 0;
+}
+
+.gs-none {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.gs-none > svg {
+  flex: none;
+  color: var(--a1);
+}
+
+.gs-none > span {
+  flex: 1;
+}
+
+.gs-none .chg-row__btn {
+  flex: none;
+}
+
+.gs-none__error {
+  color: var(--danger);
+}
+
+.gs-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 48%;
+  height: 26px;
+  padding: 0 7px 0 8px;
+  border-radius: 8px;
+  color: var(--text);
+  background: rgba(var(--ink), 0.05);
+  transition: background-color 0.2s;
+}
+
+.gs-branch:hover,
+.gs-branch--open {
+  background: rgba(var(--ink), 0.1);
+}
+
+.gs-branch > svg {
+  flex: none;
+  color: var(--a1);
+}
+
+.gs-branch__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.gs-branch .gs-branch__chev {
+  color: var(--muted);
+  transition: transform 0.25s var(--ease-out);
+}
+
+.gs-branch--open .gs-branch__chev {
+  transform: rotate(180deg);
+}
+
+.gs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding-left: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.gs-bar__text {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.gs-bar .chg-row__btn {
+  flex: none;
+}
+
+.gs-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.gs-count svg {
+  color: var(--a2);
+}
+
+.gs-count--in svg {
+  color: var(--a4);
+}
+
+.gs-main {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--a2) 55%, transparent);
+  background: color-mix(in srgb, var(--a2) 14%, transparent);
+}
+
+.gs-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--muted);
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.gs-icon:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(var(--ink), 0.07);
+}
+
+.gs-fold {
+  overflow: hidden;
+}
+
+.gs-box {
+  display: grid;
+  gap: 8px;
+  padding: 4px 2px 3px;
+}
+
+.gs-box > * {
+  min-width: 0;
+}
+
+.gs-hint {
+  margin: 0;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.gs-warn {
+  color: var(--a4);
+}
+
+.gs-ask {
+  display: flex;
+  gap: 7px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.gs-ask svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--a4);
+}
+
+.gs-files {
+  max-height: 96px;
+}
+
+.gs-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.gs-list {
+  list-style: none;
+  display: grid;
+  gap: 1px;
+  max-height: 190px;
+  margin: 0;
+  padding: 1px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.gs-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  text-align: left;
+  color: var(--text-2);
+  transition: background-color 0.15s;
+}
+
+.gs-item:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(var(--ink), 0.06);
+}
+
+.gs-item:disabled:not(.gs-item--on) {
+  opacity: 0.55;
+}
+
+.gs-item svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.gs-item--on,
+.gs-item--new {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.gs-item--on svg,
+.gs-item--new svg {
+  color: var(--a2);
+}
+
+.gs-item__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.gs-item__tag {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.gs-choice {
+  display: grid;
+  gap: 6px;
+}
+
+.gs-choice__one {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.gs-choice__one b {
+  margin-right: 4px;
+  color: var(--text);
+}
+
+.gs-choice__one.is-on {
+  border-color: color-mix(in srgb, var(--a2) 60%, transparent);
+  background: color-mix(in srgb, var(--a2) 9%, transparent);
+}
+
+.gs-choice__one input {
+  margin: 0;
+  accent-color: var(--a2);
+}
+
+.gs-note {
+  display: flex;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  background: rgba(var(--ink), 0.05);
+}
+
+.gs-note > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--a2);
+}
+
+.gs-note--bad > svg {
+  color: var(--danger);
+}
+
+.gs-note__text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gs-note__do {
+  display: flex;
+  gap: 14px;
+}
+
+.gs-note__do:empty {
+  display: none;
+}
+
+.gs-note details {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.gs-note summary {
+  cursor: pointer;
+}
+
+.gs-note pre {
+  max-height: 120px;
+  margin: 4px 0 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+}

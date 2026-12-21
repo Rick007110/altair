@@ -12,6 +12,8 @@ mod commands;
 mod devtools;
 mod export;
 mod git;
+mod git_sync;
+mod github;
 mod local_context;
 mod local_errors;
 mod mcp;
@@ -773,6 +775,18 @@ pub fn run() {
                 git::git_status,
                 git::git_diff,
                 git::git_commit,
+                git_sync::git_init,
+                git_sync::git_sync_state,
+                git_sync::git_fetch,
+                git_sync::git_push,
+                git_sync::git_pull,
+                git_sync::git_branches,
+                git_sync::git_switch,
+                git_sync::git_create_branch,
+                github::github_status,
+                github::github_connect,
+                github::github_disconnect,
+                github::github_create_repo,
                 project::project_instructions,
                 project::open_instructions,
                 project::create_instructions,
